@@ -1,0 +1,151 @@
+"""Support topology on nominal levels (pass 2): every beam and brace end finds a column, a crossing member or a reason
+to be free; then a walk from the column bases finds members the frame never reaches.
+
+Nearest support wins (a column within COL_TOL of the end beats a crossing member). A collinear neighbour is a
+continuation, not a support. Columns stack by position; a column that starts above the base must sit on a member.
+Reads data/model_members.json. Writes data/supports.json {name: {"a": {...}, "b": {...}}} and data/hanging.json.
+usage: python3 tools/supports.py <set_dir>
+"""
+import collections
+import json
+import math
+import os
+import sys
+
+HERE = None                                          # the set folder, from the command line
+COL_TOL, BEAM_TOL, Z_TOL = 0.75, 0.6, 1.0
+BRACE_TOL, BRACE_Z = 1.0, 3.0           # frame braces end at scaled work points below the beam (gusset)
+
+
+def z_on(m, t):
+    return m["p0"][2] + (m["p1"][2] - m["p0"][2]) * t
+
+
+def project(m, p):
+    """(t along m, perpendicular distance in plan) of point p on member m."""
+    vx, vy = m["p1"][0] - m["p0"][0], m["p1"][1] - m["p0"][1]
+    L2 = vx * vx + vy * vy or 1e-9
+    t = ((p[0] - m["p0"][0]) * vx + (p[1] - m["p0"][1]) * vy) / L2
+    return t, math.hypot(m["p0"][0] + t * vx - p[0], m["p0"][1] + t * vy - p[1])
+
+
+def parallel(a, b):
+    ax, ay = a["p1"][0] - a["p0"][0], a["p1"][1] - a["p0"][1]
+    bx, by = b["p1"][0] - b["p0"][0], b["p1"][1] - b["p0"][1]
+    la, lb = math.hypot(ax, ay), math.hypot(bx, by)
+    return la > 0 and lb > 0 and abs(ax * bx + ay * by) / (la * lb) > 0.995      # 5.7 deg: the grid 1.5 skew (10.8 deg) is a crossing
+
+
+def find_support(m, p, cols, beams, xy_tol=COL_TOL, b_tol=BEAM_TOL, z_tol=Z_TOL):
+    best = None
+    for c in cols:
+        d = math.dist(c["p0"][:2], p[:2])
+        if d <= xy_tol and c["p0"][2] - 0.6 <= p[2] <= c["p1"][2] + 0.6 and (best is None or d < best[0]):
+            best = (d, c, "column")
+    if best:
+        return best
+    cont = None
+    for b in beams:
+        if b is m:
+            continue
+        t, d = project(b, p)
+        same_level = m.get("level") is not None and m.get("level") == b.get("level")    # topology on nominal levels
+        if -0.02 <= t <= 1.02 and d <= b_tol and (same_level or abs(z_on(b, min(max(t, 0), 1)) - p[2]) <= z_tol):
+            if parallel(m, b) and m["kind"] != "brace":
+                cont = cont or (d, b, "collinear continuation")
+                continue
+            if best is None or d < best[0]:
+                best = (d, b, "member")
+    return best or cont
+
+
+def why_free(m):
+    """Recorded reason for a free or unreached member, from its level and the reader's note."""
+    note = m.get("src", {}).get("note", "").lower()
+    if "cantilever" in note:
+        return "cantilever tip (moment connection at the support)"
+    if m.get("level") == "FACADE_GIRTS":
+        return "on girt posts (PB symbols, size not given): posts not modelled"
+    if "pa post" in note or "hss posts" in note:
+        return "on posts not in the column schedule: posts not modelled"
+    if "guard" in note:
+        return "vehicle guard system: posts and rails bear on the slab-edge member (offsets scaled)"
+    if "corner" in note:
+        return "opening corner piece: ends on header plates (not modelled)"
+    return "open: check"
+
+
+def main():
+    M = json.load(open(os.path.join(HERE, "data", "model_members.json")))
+    cols = [m for m in M if m["kind"] == "column"]
+    beams = [m for m in M if m["kind"] == "beam"]
+    plan_like = [m for m in M if m["kind"] in ("beam", "brace")]
+    adj = collections.defaultdict(set)
+    out, reasons = {}, collections.Counter()
+    for m in plan_like:
+        frame_brace = m["kind"] == "brace" and not m.get("page")
+        rec = {}
+        for e, p in (("a", m["p0"]), ("b", m["p1"])):
+            s = (find_support(m, p, cols, beams, BRACE_TOL, BRACE_TOL, BRACE_Z) if frame_brace or "knee brace" in " ".join(m["flags"])
+                 else find_support(m, p, cols, beams))
+            if s and s[2] != "collinear continuation":
+                rec[e] = {"support": s[1]["name"], "kind": s[2], "support_size": s[1]["size"], "d_ft": round(s[0], 3)}
+                adj[m["name"]].add(s[1]["name"])
+                adj[s[1]["name"]].add(m["name"])
+            else:
+                rec[e] = {"support": s[1]["name"] if s else None, "kind": s[2] if s else "free", "d_ft": round(s[0], 3) if s else None}
+            reasons[(m["kind"], rec[e]["kind"])] += 1
+        out[m["name"]] = rec
+    by_xy = collections.defaultdict(list)
+    for c in cols:
+        by_xy[(round(c["p0"][0], 1), round(c["p0"][1], 1))].append(c)
+    roots, transfer = [], []
+    for stack in by_xy.values():
+        stack.sort(key=lambda c: c["p0"][2])
+        for lo, hi in zip(stack, stack[1:]):
+            adj[lo["name"]].add(hi["name"])
+            adj[hi["name"]].add(lo["name"])
+        low = stack[0]
+        if "base" in " ".join(low["flags"]) or low["p0"][2] < 20:
+            roots.append(low["name"])
+            continue
+        s = find_support(low, low["p0"], [], beams, b_tol=0.75, z_tol=1.5)   # column on a transfer member
+        out[low["name"]] = {"a": {"support": s[1]["name"] if s else None, "kind": s[2] if s else "free"}}
+        if s:
+            adj[low["name"]].add(s[1]["name"])
+            adj[s[1]["name"]].add(low["name"])
+        transfer.append((low["name"], s[1]["name"] if s else None))
+    seen, todo = set(roots), list(roots)
+    while todo:
+        n = todo.pop()
+        for k in adj[n] - seen:
+            seen.add(k)
+            todo.append(k)
+    hanging = []
+    for m in M:
+        r = out.get(m["name"], {})
+        free = [e for e, v in r.items() if v["kind"] not in ("column", "member")]
+        if m["name"] not in seen or free:
+            hanging.append({"name": m["name"], "kind": m["kind"], "size": m["size"], "level": m.get("level"),
+                            "state": "unreached" if m["name"] not in seen else "one end free" if len(free) == 1 else "both ends free",
+                            "ends": {e: r[e]["kind"] for e in free}, "p0": m["p0"], "p1": m["p1"],
+                            "why": why_free(m), "note": m.get("src", {}).get("note", "")[:200]})
+    json.dump(out, open(os.path.join(HERE, "data", "supports.json"), "w"), indent=0)
+    json.dump(hanging, open(os.path.join(HERE, "data", "hanging.json"), "w"), indent=0)
+    print("end supports by member kind:", dict(reasons))
+    print(f"columns: {len(roots)} stacks on bases, {len(transfer)} starting above the base: {transfer}")
+    st = collections.Counter((h["kind"], h["level"], h["state"], h["why"]) for h in hanging)
+    print(len(hanging), "members not fully supported or not reached:")
+    for k, n in st.most_common():
+        print(f"  {n:4d}", k)
+
+
+if __name__ == "__main__":
+    a = {"name": "a", "kind": "beam", "size": "W", "p0": [0, 0, 10], "p1": [10, 0, 10], "flags": []}
+    g = {"name": "g", "kind": "beam", "size": "W", "p0": [10, -5, 10], "p1": [10, 5, 10], "flags": []}
+    c = {"name": "c", "kind": "column", "size": "W", "p0": [0, 0, -1], "p1": [0, 0, 10], "flags": []}
+    n = {"name": "n", "kind": "beam", "size": "W", "p0": [10, 0, 10], "p1": [20, 0, 10], "flags": []}
+    assert find_support(a, a["p0"], [c], [a, g])[2] == "column" and find_support(a, a["p1"], [c], [a, g, n])[1] is g
+    assert find_support(n, n["p1"], [c], [a, g, n]) is None and find_support(a, a["p1"], [], [a, n])[2] == "collinear continuation"
+    HERE = os.path.abspath(sys.argv[1])
+    main()

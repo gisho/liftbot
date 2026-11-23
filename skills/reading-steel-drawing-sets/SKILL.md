@@ -13,6 +13,7 @@ A drawing set is read twice. Scripts read everything the vector and text layers 
 
 - **Prepare each sheet once**: tiles for the readers, text with positions, and vector segments with their stroke width. Stroke width is a class (main members, light members and accessories, underlay), and the widths in use change between sheet types, so measure them per sheet before filtering on them.
 - **Build a ledger: one row per callout tied to one drawn line, with an id.** Drawn lines with no callout get their own ids. Freeze the ledger before any reader sees it. The ids are row numbers, so re-running the extraction after readers have answered orphans every answer.
+- **Set the ledger's plan extent to the drawing area before freezing.** An extent estimated from where member strokes cluster cuts off a thinly drawn strip at the sheet edge, and its callouts reach neither a ledger row nor a reader region. Compare the ledger against one run over the whole sheet: every extra row is a callout the readers will never see.
 - **Read rotated and tagged text as whole lines from the PDF library, not from a plain text dump.** A plain dump clips rotated digits (a force tag loses its first digit) and splits a rotated callout into fragments, so members on a skewed grid line never reach the ledger.
 - **A tag belongs to a member only by a stated geometric rule**: parallel to it, within a set distance of its line, nearer one end than the other. Write the rule in the script, count the unclaimed tags per sheet, and look at them.
 - **Typical notes outrank tag counts.** "Typical along this line" means more pieces than tags. Count the drawn strokes, and report tags and strokes side by side when they differ.
@@ -56,6 +57,7 @@ A drawing set is read twice. Scripts read everything the vector and text layers 
 | One member class far lighter on the upper floors than on the first | Verdicts copied between floors; the class is drawn as light strokes without callouts |
 | Tag values look truncated | Rotated text clipped by a plain text dump |
 | Edge members on a skewed grid line missing on every floor | Rotated callouts fragmented in the text layer, so no ledger row |
+| A strip of members along a sheet edge missing on both sheets that draw it | Ledger extent taken from the stroke cluster clipped the strip; no ledger row, no reader region |
 | Reader answers no longer match the rows | Ledger re-run after it was frozen |
 | Two members on one line | A callout tied to the wrong line; the reader added the right member and the ledger row was kept |
 | A reader's delta lists things the model has | Delta computed against an older model |
