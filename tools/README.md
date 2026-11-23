@@ -14,9 +14,13 @@ Skills: `skills/reading-steel-drawing-sets`, `building-steel-frame-models`, `che
 | Gate | `tools/reader_gate.py <set> <result.json>` | `verify/*.json`; every id answered once |
 | Read check | `tools/check_reads.py <set>` | reader geometry against drawn strokes |
 | Assemble | set `assemble.py` (per set until the skeleton schema is fixed everywhere) | `data/model_members.json` |
+| Column webs | `tools/column_webs.py <set>` (config `column_symbols`: pages, stroke) | web direction per column from the plan I symbols (assemble reads it) |
 | Supports | `tools/supports.py <set>` | support topology on nominal levels |
 | End tags | `tools/end_tags.py <set>` | force tags at member ends |
 | Connections | set `conn_plan.py`, then `tools/connections.py <set>` | plates, weights, display copy, meshes |
+| Check pieces | `tools/conn_check.py <set>` | bolts in plates, rods under base plates, weld lengths, plate overlaps by kind |
+| Callouts | `tools/callout_sweep.py <set>` | every printed size has a member; unplaced tags beside no member |
+| Tags | `tools/tag_check.py <set> <png>` | a dozen ends with their assigned tag, to compare by eye |
 | Estimate | set `estimate.py`, then `tools/recalc39.py <xlsx skill>/scripts/recalc.py <xlsx>` | workbook, recalculated |
 | Viewer | set `viewer.py [version]` (wraps `tools/steel_viewer.py`) | viewer model (frame and connections layers) |
 | Look | `tools/detail_png.py <set> <png> X Y Z [r] [view]` | close-up of a joint |

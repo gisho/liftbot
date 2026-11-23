@@ -26,6 +26,8 @@ Each check asks one question in a different way from how the model was built, an
 | Brace ends in gussets | Is every frame brace end in exactly one gusset joint? | 0 loose, 0 twice |
 | Connection pass gate | Did placing connections change the member or support files? | Byte-identical |
 | Tag assignment | Do sampled ends carry the tag printed beside them? (`tools/tag_check.py` renders a dozen) | Each mismatch named; force-driven counts called unchecked until done |
+| Piece overlaps | Do plates of different parents overlap (two plates at one brace node, a stiffener where a beam frames in)? | Counted by kind pair (`tools/conn_check.py`); each remaining class explained |
+| Small parts in their parents | Is every bolt inside its plate, every weld on a plate edge? | Checked numerically: a depth-sorted render can hide a bolt behind its plate |
 | Labels claimed once | Is each mark label on an elevation claimed by exactly one member, and does each member lie on a stroke? | Every label once, 0 members off strokes |
 | Merge gate | Did every region come back and answer every id exactly once? | All regions of the sheet |
 | Additive layer gate | Did adding a layer change the frame? | Frame outputs byte-identical with and without it |

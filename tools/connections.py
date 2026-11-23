@@ -13,7 +13,11 @@ conn_plan.json:
    "base_plates": [{column, N_in, B_in, t_in, flags}],
    "splices": [{id, column, z_ft, plates [{kind, w_in, t_in, L_in, n}], flags}],
    "end_plates": [{member, end, w_in, L_in, t_in, plane "vertical"|"horizontal", flags}],
-   "crossings": [{id, members [a, b], point [x,y,z] ft, size_in, t_in, flags}]}
+   "crossings": [{id, members [a, b], point [x,y,z] ft, size_in, t_in, flags}],
+   "caps": [{column, w_in, L_in, t_in, flags}]}
+ Optional detail: tabs {lines, rows, pitch_in, bolt_from_face_in, weld_in, weld_basis}; joints {weld_in, brace_weld_in,
+ weld_basis, stiffener_t_in, stiffener_flags}; base_plates {anchors: {n, d_in, embed_in, edge_in, basis}}; splice flange
+ plates {rows, gage_in, bolt_d_in}. Bolts draw as bars through every ply, welds as fillet beads on the "welds" layer.
 Frame: feet, X/Y plan, Z up (as model_members.json). Plates are estimating geometry, not a connection design.
 usage: python3 tools/connections.py <set_dir>
 """
@@ -76,11 +80,24 @@ def slab(points_ft, normal, t_in):
     return verts, faces
 
 
+def fillet(origin, axis, length_in, leg1, leg2, size_in):
+    """Fillet weld bead: right triangle with legs size along leg1 and leg2 at origin (ft), run length along axis (metres)."""
+    o = [x * FT for x in origin]
+    tri = [o, add(o, mul(leg1, size_in * IN)), add(o, mul(leg2, size_in * IN))]
+    far = [add(v, mul(axis, length_in * IN)) for v in tri]
+    verts = [tuple(v) for v in tri + far]
+    faces = [[0, 2, 1], [3, 4, 5], [0, 1, 4, 3], [1, 2, 5, 4], [2, 0, 3, 5]]
+    if dot(cross(leg1, leg2), axis) < 0:
+        faces = [f[::-1] for f in faces]
+    return verts, faces
+
+
 class Builder:
     def __init__(self, plan, members, dims):
         self.plan, self.dims = plan, dims
         self.by = {m["name"]: m for m in members}
         self.plates, self.bolts, self.meshes, self.trim, self.cope = [], [], [], {}, {}
+        self.welds, self.anchors, self._stiff = [], [], set()
         self.rho = plan.get("density_lb_ft3", 490.0)
 
     def sec(self, size):
@@ -90,9 +107,25 @@ class Builder:
         self.plates.append({"name": name, "kind": kind, "member": member, "end": end, "t_in": round(t_in, 4),
                             "area_in2": round(area_in2, 2), "weight_lb": round(t_in * area_in2 * self.rho / 1728, 2),
                             "dims": dims, "flags": flags})
+        self.mesh(name, f"Connections/{kind}", "connections", mesh)
+
+    def mesh(self, name, collection, layer, mesh):
         v, f = mesh
-        self.meshes.append({"name": name, "collection": f"Connections/{kind}", "kind": "mesh",
+        self.meshes.append({"name": name, "collection": collection, "kind": "mesh", "layer": layer,
                             "verts": [c for p in v for c in p], "faces": f})
+
+    def weld(self, name, kind, size_in, length_in, basis, geom=None):
+        """A fillet weld: recorded by size and length; geom = (origin_ft, axis, leg1, leg2) draws it on the welds layer."""
+        self.welds.append({"name": name, "kind": kind, "size_in": size_in, "length_in": round(length_in, 2), "basis": basis})
+        if geom and length_in > 0:
+            o, ax, l1, l2 = geom
+            self.mesh(name, f"Welds/{kind}", "welds", fillet(o, ax, length_in, l1, l2, size_in))
+
+    def bolt(self, name, centre_ft, axis, grip_in, d_in):
+        """A bolt drawn as a square bar of the bolt diameter through every ply (grip + 1 in for head and nut)."""
+        a = unit(axis)
+        uw = unit(cross(a, [0, 0, 1.0])) if abs(a[2]) < 0.9 else [1.0, 0, 0]
+        self.mesh(name, "Connections/bolts", "connections", box(centre_ft, a, uw, unit(cross(a, uw)), grip_in + 1.0, d_in, d_in))
 
     def end_point(self, m, e):
         return (m["p0"], m["p1"]) if e == "a" else (m["p1"], m["p0"])
@@ -125,6 +158,20 @@ class Builder:
             self.record(f"tab {m['name']} {t['end']}", "shear tabs", m["name"], t["end"], t["t_in"], t["w_in"] * t["L_in"],
                         {"w_in": t["w_in"], "L_in": t["L_in"]}, flags, box(centre, ax, side, up, t["w_in"], t["t_in"], t["L_in"]))
             self.bolts.append({"name": f"tab {m['name']} {t['end']}", "n": t["bolts"], "d_in": t["bolt_d_in"]})
+            lines = t.get("lines", 1)
+            rows = t.get("rows") or max(1, t["bolts"] // lines)
+            pitch, from_face = t.get("pitch_in", 3.0), t.get("bolt_from_face_in", 3.5)
+            for li in range(lines):
+                for r in range(rows):
+                    z = (r - (rows - 1) / 2) * pitch / 12
+                    c = add(add(add(p, mul(ax, (back + from_face + li * pitch) / 12)), [0, 0, -s["d"] / 2 / 12 + z]),
+                            mul(side, t["t_in"] / 2 / 12))
+                    self.bolt(f"bolt tab {m['name']} {t['end']} {li}-{r}", c, side, s["tw"] + t["t_in"], t["bolt_d_in"])
+            if t.get("weld_in"):                                     # tab to support: fillet both sides of the tab
+                bot = add(add(p, mul(ax, back / 12)), [0, 0, (-s["d"] / 2 - t["L_in"] / 2) / 12])
+                for off, sgn in ((s["tw"] / 2 + t["t_in"], 1), (s["tw"] / 2, -1)):
+                    self.weld(f"weld tab {m['name']} {t['end']} {'o' if sgn > 0 else 'i'}", "tab to support", t["weld_in"],
+                              t["L_in"], t.get("weld_basis", ""), (add(bot, mul(side, off / 12)), [0, 0, 1.0], ax, mul(side, sgn)))
 
     def face_offset(self, sup, ax):
         """Inches from a support's centreline to its face, along the beam axis ax (horizontal)."""
@@ -147,7 +194,7 @@ class Builder:
             p0, q0 = self.end_point(first, j["braces"][0]["end"])
             e = unit([q0[0] - p0[0], q0[1] - p0[1], 0.0])          # frame axis: horizontal, toward the first brace
             up = [0.0, 0.0, 1.0]
-            pts, trims, flags = [], [], list(j.get("flags", []))
+            pts, trims, flags, meta = [], [], list(j.get("flags", [])), {}
             for b in j["braces"]:
                 key = (b["member"], b["end"])
                 assert key not in seen, f"brace end {key} in two joints"
@@ -176,6 +223,10 @@ class Builder:
                 poly, s_end, _ = gg.gusset(ux, uz, half_w, z_fl, x_face, j["lap_in"] / 12, 2 * half_w + 2 * j["edge_in"] / 12)
                 vert = 1 if uz >= 0 else -1                           # plate above or below the beam flange
                 pts += [(sgn * x, z, vert) for x, z in poly]
+                meta[(sgn if col else 0, vert)] = (z_fl, sgn * x_face if x_face is not None else None)   # plate points lie on side sgn
+                if j.get("brace_weld_in"):                           # HSS slotted over the gusset: four fillets along the lap
+                    self.weld(f"weld brace {m['name']} {b['end']}", "brace to gusset", j["brace_weld_in"], 4 * j["lap_in"],
+                              j.get("weld_basis", ""))
                 trims.append((b["member"], b["end"], s_end))
                 if s_end > 4.0:
                     flags = flags + [f"brace end {s_end:.1f} ft from the work point (shallow brace or work point off the beam): gusset size uncertain"]
@@ -191,11 +242,67 @@ class Builder:
                 if len(hull) < 3:
                     continue
                 pts3 = [add(wp, add(mul(e, x), mul(up, z))) for x, z in hull]
-                self.record(f"gusset {j['id']}{'' if not sd_ else ' +' if sd_ > 0 else ' -'}{' up' if vert > 0 else ' down'}", "gussets", j["braces"][0]["member"],
+                gname = f"gusset {j['id']}{'' if not sd_ else ' +' if sd_ > 0 else ' -'}{' up' if vert > 0 else ' down'}"
+                self.record(gname, "gussets", j["braces"][0]["member"],
                             j["braces"][0]["end"], j["t_in"], gg.area(hull) * 144,
                             {"vertices_ft": [[round(c, 3) for c in p] for p in pts3], "braces": len(j["braces"])}, flags,
                             slab(pts3, cross(e, up), j["t_in"]))
+                zf, xf = meta.get((sd_, vert), (None, None))
+                n = unit(cross(e, up))
+                if j.get("weld_in") and zf is not None:              # gusset to beam flange or base plate, both faces
+                    on = [x for x, z in hull if abs(z - zf) < 1e-3]
+                    if len(on) >= 2:
+                        o = add(wp, add(mul(e, min(on)), mul(up, zf)))
+                        for k in (1, -1):
+                            self.weld(f"weld {gname} flange {k}", "gusset to flange", j["weld_in"], (max(on) - min(on)) * 12,
+                                      j.get("weld_basis", ""), (add(o, mul(n, k * j["t_in"] / 2 / 12)), e, mul(n, k), mul(up, vert)))
+                if j.get("weld_in") and xf is not None:              # gusset to column face, both faces
+                    on = [z for x, z in hull if abs(x - xf) < 1e-3]
+                    if len(on) >= 2:
+                        o = add(wp, add(mul(e, xf), mul(up, min(on))))
+                        away = 1 if sum(x for x, _ in hull) / len(hull) >= xf else -1
+                        for k in (1, -1):
+                            self.weld(f"weld {gname} column {k}", "gusset to column", j["weld_in"], (max(on) - min(on)) * 12,
+                                      j.get("weld_basis", ""), (add(o, mul(n, k * j["t_in"] / 2 / 12)), up, mul(n, k), mul(e, away)))
+            if beam and not col and j.get("stiffener_t_in"):        # fitted pair at a work point on the beam span (not at a column)
+                self.stiffeners(beam, wp, j["stiffener_t_in"], j.get("stiffener_flags", []))
         return seen
+
+    def stiffeners(self, beam, wp, t_in, flags):
+        s = self.sec(beam["size"])
+        if not s:
+            return
+        bx = [beam["p1"][0] - beam["p0"][0], beam["p1"][1] - beam["p0"][1], 0.0]
+        L2 = bx[0] ** 2 + bx[1] ** 2 or 1e-9
+        tt = max(0.0, min(1.0, ((wp[0] - beam["p0"][0]) * bx[0] + (wp[1] - beam["p0"][1]) * bx[1]) / L2))
+        key = (beam["name"], round(tt, 2))
+        if key in self._stiff:
+            return
+        here = [beam["p0"][0] + bx[0] * tt, beam["p0"][1] + bx[1] * tt]
+        for t in self.plan.get("tabs", []):                    # a beam framing in here: its connection, not a stiffener (S730)
+            if t["support"] == beam["name"]:
+                m = self.by[t["member"]]
+                p = m["p0"] if t["end"] == "a" else m["p1"]
+                if math.dist(p[:2], here) < 0.75:
+                    return
+        self._stiff.add(key)
+        ax = unit(bx)
+        side = unit(cross([0, 0, 1.0], ax))
+        tos = beam["p0"][2] + (beam["p1"][2] - beam["p0"][2]) * tt
+        c0 = [beam["p0"][0] + bx[0] * tt, beam["p0"][1] + bx[1] * tt, tos - s["d"] / 2 / 12]
+        h, w = s["d"] - 2 * s["tf"], max(1.0, (s["bf"] - s["tw"]) / 2 - 0.25)
+        for k in (1, -1):
+            c = add(c0, mul(side, k * (s["tw"] / 2 + w / 2) / 12))
+            self.record(f"stiffener {beam['name']} {tt:.2f} {k}", "stiffeners", beam["name"], "mid", t_in, w * h,
+                        {"w_in": round(w, 2), "h_in": round(h, 2)}, flags, box(c, ax, side, [0, 0, 1.0], t_in, w, h))
+
+    def caps(self):
+        for cp in self.plan.get("caps", []):
+            c = self.by[cp["column"]]
+            centre = add(c["p1"], [0, 0, cp["t_in"] / 2 / 12])
+            self.record(f"cap plate {c['name']}", "cap plates", c["name"], "b", cp["t_in"], cp["w_in"] * cp["L_in"],
+                        {"w_in": cp["w_in"], "L_in": cp["L_in"]}, cp.get("flags", []),
+                        box(centre, [1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0], cp["L_in"], cp["w_in"], cp["t_in"]))
 
     def base_plates(self):
         for b in self.plan.get("base_plates", []):
@@ -204,6 +311,17 @@ class Builder:
             self.record(f"base plate {c['name']}", "base plates", c["name"], "a", b["t_in"], b["N_in"] * b["B_in"],
                         {"N_in": b["N_in"], "B_in": b["B_in"]}, b.get("flags", []),
                         box(centre, [1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0], b["N_in"], b["B_in"], b["t_in"]))
+            a = b.get("anchors")
+            if a and a.get("n"):                                   # rods at the corners (and mid-sides past four), inset by edge
+                ex, ey = b["N_in"] / 2 - a.get("edge_in", 2.0), b["B_in"] / 2 - a.get("edge_in", 2.0)
+                spots = [(ex, ey), (-ex, ey), (-ex, -ey), (ex, -ey), (0, ey), (0, -ey), (ex, 0), (-ex, 0)][: a["n"]]
+                length = a.get("embed_in", 12.0) + b["t_in"] + 2.0
+                for k, (dx, dy) in enumerate(spots):
+                    ctr = add(c["p0"], [dx / 12, dy / 12, (2.0 - length / 2) / 12])
+                    self.mesh(f"anchor {c['name']} {k}", "Connections/anchor rods", "connections",
+                              box(ctr, [0, 0, 1.0], [1.0, 0, 0], [0, 1.0, 0], length, a["d_in"], a["d_in"]))
+                self.anchors.append({"column": c["name"], "n": a["n"], "d_in": a["d_in"], "embed_in": a.get("embed_in"),
+                                     "basis": a.get("basis", "")})
 
     def splices(self):
         for sp in self.plan.get("splices", []):
@@ -218,6 +336,15 @@ class Builder:
                         off = ((s["d"] if s else 14) / 2 + pl["t_in"] / 2) / 12 * (1 if k % 2 == 0 else -1)
                         centre = add(at, mul(depth_ax, off))
                         mesh = box(centre, [0, 0, 1.0], across, depth_ax, pl["L_in"], pl["w_in"], pl["t_in"])
+                        nr, gage = pl.get("rows", 0), pl.get("gage_in", 5.5)
+                        for side_z in (1, -1):                       # Nr rows of two each side of the joint
+                            for r in range(nr):
+                                for g in (1, -1):
+                                    bc = add(add(centre, [0, 0, side_z * (2 + 3 * r) / 12]), mul(across, g * gage / 2 / 12))
+                                    self.bolt(f"bolt splice {sp['id']} {k} {side_z} {r} {g}", bc, depth_ax,
+                                              pl["t_in"] + (s["tf"] if s else 1), pl.get("bolt_d_in", 0.875))
+                        if nr:
+                            self.bolts.append({"name": f"splice {sp['id']} {k}", "n": 4 * nr, "d_in": pl.get("bolt_d_in", 0.875)})
                     else:                                             # web plate, or a cap/base plate pair (horizontal)
                         if pl["kind"] == "web":
                             centre = add(at, mul(across, ((s["tw"] if s else 0.5) / 2 + pl["t_in"] / 2) / 12))
@@ -325,6 +452,7 @@ def main(sd):
     b.splices()
     b.end_plates()
     b.crossings()
+    b.caps()
     braces = [m for m in members if m["kind"] == "brace" and not m.get("page")]
     loose = [(m["name"], e) for m in braces for e in "ab" if (m["name"], e) not in seen and plan.get("joints")]
     summary = {}
@@ -332,12 +460,22 @@ def main(sd):
         s = summary.setdefault(p["kind"], {"n": 0, "lb": 0.0})
         s["n"] += 1
         s["lb"] += p["weight_lb"]
-    json.dump({"plates": b.plates, "bolts": b.bolts, "summary": summary, "frame_brace_ends_without_joint": loose},
+    welds = {}
+    for w in b.welds:
+        k = (w["kind"], w["size_in"])
+        welds[k] = welds.get(k, 0.0) + w["length_in"]
+    json.dump({"plates": b.plates, "bolts": b.bolts, "welds": b.welds, "anchors": b.anchors, "summary": summary,
+               "weld_totals": [{"kind": k, "size_in": z, "length_ft": round(v / 12, 1)} for (k, z), v in sorted(welds.items())],
+               "frame_brace_ends_without_joint": loose},
               open(os.path.join(sd, "data", "connections.json"), "w"), indent=0)
     json.dump(trimmed(members, b.trim, b.cope), open(os.path.join(sd, "data", "model_members_display.json"), "w"), indent=0)
     json.dump(b.meshes, open(os.path.join(sd, "data", "conn_meshes.json"), "w"), separators=(",", ":"))
     for k, s in summary.items():
         print(f"  {k:16} {s['n']:5d} plates {s['lb'] / 2000:7.2f} t")
+    for (k, z), v in sorted(welds.items()):
+        print(f"  weld {k:18} {z:.4g} in  {v / 12:9.0f} ft")
+    print(f"  anchor rods {sum(a['n'] for a in b.anchors)} | drawn bolts "
+          f"{sum(1 for m in b.meshes if m['collection'] == 'Connections/bolts')} | weld beads {sum(1 for m in b.meshes if m['layer'] == 'welds')}")
     print(f"  bolts {sum(x['n'] for x in b.bolts)} | frame brace ends without a joint: {len(loose)} | "
           f"flagged plates: {sum(1 for p in b.plates if p['flags'])}")
 
@@ -347,4 +485,6 @@ if __name__ == "__main__":
     assert len(v) == 8 and len(f) == 6
     v, f = slab([[0, 0, 0], [1, 0, 0], [1, 0, 1], [0, 0, 1]], [0, 1.0, 0], 1.0)
     assert len(v) == 8 and len(f) == 6
+    v, f = fillet([0, 0, 0], [0, 0, 1.0], 12, [1.0, 0, 0], [0, 1.0, 0], 0.25)
+    assert len(v) == 6 and len(f) == 5
     main(os.path.abspath(sys.argv[1]))

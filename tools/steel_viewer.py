@@ -31,7 +31,8 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
                          "verts": [c for p in v for c in p], "faces": f}, "frame"))
     if connections:
         for r in json.load(open(os.path.join(set_dir, "data", "conn_meshes.json"))):
-            records.append((r, "connections"))
+            layer = r.pop("layer", "connections")                    # plates and bolts: connections; weld beads: welds
+            records.append((r, layer))
     model = build3d.build_model_dict(f"18_Steel_Takeoff/{folder}/{version}", [r for r, _ in records])
     model["layers"] = LAYERS
     for mesh, (_, layer) in zip(model["meshes"], records):

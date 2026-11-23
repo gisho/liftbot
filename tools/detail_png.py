@@ -19,7 +19,8 @@ VIEWS = {"x": ((0, 1, 0), (0, 0, 1)), "-x": ((0, -1, 0), (0, 0, 1)), "y": ((-1, 
          "iso4": ((-0.7071, -0.7071, 0), (-0.4082, 0.4082, 0.8165))}
 COLOURS = {"Connections/gussets": (230, 120, 40), "Connections/shear tabs": (40, 160, 70), "Connections/base plates": (120, 60, 160),
            "Connections/column splices": (200, 40, 120), "Connections/brace plates": (200, 160, 30),
-           "Connections/brace crossings": (220, 60, 60)}
+           "Connections/brace crossings": (220, 60, 60), "Connections/bolts": (30, 30, 30), "Connections/anchor rods": (60, 60, 60),
+           "Connections/stiffeners": (60, 170, 200), "Connections/cap plates": (150, 90, 200)}
 
 
 def member_meshes(members, sections, centre, r):
@@ -59,7 +60,7 @@ def main(sd, png, x, y, z, r=6.0, view="iso"):
     c = [v * FT for v in centre]
     polys = []
     for kind, v, f in meshes:
-        col = COLOURS.get(kind, (150, 150, 160) if kind != "brace" else (90, 120, 200))
+        col = (220, 30, 30) if kind.startswith("Welds/") else COLOURS.get(kind, (150, 150, 160) if kind != "brace" else (90, 120, 200))
         for face in f:
             ps = [v[i] for i in face]
             depth = sum(sum((p[k] - c[k]) * nrm[k] for k in range(3)) for p in ps) / len(ps)
