@@ -8,7 +8,7 @@ callouts and members are left to the reader agents (flagged).
 Reads <set>/config.json and <set>/data/pNN.json (tools/pdf_prep.py). Writes <set>/data/ledger_pNN.csv,
 unlabeled_pNN.csv, orphan_tags_pNN.csv.
 config: {"units": "imperial"|"metric", "plans": {"11": {"ft_per_pt": 0.1111, "member_w": 1.8, "level": "L2",
-         "area": "A", "plan_box": [x0, y0, x1, y1] (optional; default: the member strokes' extent)}}}
+         "area": "A", "plan_box": [x0, y0, x1, y1] (required: the drawing area)}}}
 usage: python3 tools/ledger.py <set_dir> [page ...]
 """
 import csv
@@ -91,7 +91,9 @@ def ledger(set_dir, page, cfg):
     axis = [s for s in data["segments"] if axis_of(s)]
     members = merge_dashes([s for s in axis if abs(s[0] - mw) <= W_TOL])
     supports = merge_dashes([s for s in axis if s[0] >= min(mw, 1.2) - W_TOL])
-    box = cfg.get("plan_box") or plan_extent(members)
+    if not cfg.get("plan_box"):                           # an extent guessed from stroke clusters clips edge strips
+        sys.exit(f"p{page:02d}: set plan_box (the drawing area, sheet pt) in config.json before building the ledger")
+    box = cfg["plan_box"]
     inside = lambda x, y: box[0] <= x <= box[2] and box[1] <= y <= box[3]
     tags = [l for l in data["lines"] if re.fullmatch(r"<\d+>|\(\d+\)|\(C=[^)]+\)|c=\S+", l["text"].strip(), re.I)]
     rows, used, seg_of, taken = [], set(), {}, set()

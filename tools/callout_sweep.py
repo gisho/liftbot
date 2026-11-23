@@ -1,0 +1,61 @@
+"""Drawing -> model: every size designation printed on a plan (any text span, even inside a longer line) must have a model
+member of that size within REACH pt, and every force tag left unplaced by tools/end_tags.py must have some member within
+FAR pt (a tag beside no member is what a missed member looks like). Pages and levels from config.json "end_tags".
+Writes check/callout_sweep.json. usage: python3 tools/callout_sweep.py <set_dir>
+"""
+import json
+import math
+import os
+import re
+import sys
+
+import end_tags as ET
+
+REACH, FAR = 60.0, 30.0
+SHAPE = re.compile(r"^(2?L\d+(?:\.\d+)?X\d+(?:\.\d+)?X[\d./]+|W\d+X[\d.]+|HSS[\d.]+X[\d.]+(?:X[\d./]+)?|C\d+X[\d.]+|MC\d+X[\d.]+|WT\d+X[\d.]+)",
+                   re.I)
+norm = lambda s: re.sub(r"\s", "", s.upper().replace("Ø", "").replace("×", "X"))
+
+
+def seg_dist(px, py, a, b):
+    L2 = (b[0] - a[0]) ** 2 + (b[1] - a[1]) ** 2 or 1e-9
+    t = max(0.0, min(1.0, ((px - a[0]) * (b[0] - a[0]) + (py - a[1]) * (b[1] - a[1])) / L2))
+    return math.hypot(a[0] + t * (b[0] - a[0]) - px, a[1] + t * (b[1] - a[1]) - py)
+
+
+def main(sd):
+    conf = json.load(open(os.path.join(sd, "config.json")))
+    cfg = conf["end_tags"]
+    views, split = ET.load_views(sd), cfg.get("view_split_y", {})
+    M = json.load(open(os.path.join(sd, "data", "model_members.json")))
+    orphans = json.load(open(os.path.join(sd, "data", "end_tags_orphans.json")))
+    out = {}
+    for p, levels in cfg["pages"].items():
+        p = int(p)
+        mine = [m for m in M if m.get("level") in levels or m.get("page") == p]
+        unclaimed, far = [], []
+        for text, box, _ in ET.spans(conf["pdf"], p):
+            mt = SHAPE.match(norm(text))
+            cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
+            if not mt or cx > cfg.get("notes_x", 1e9):
+                continue
+            v = ET.view_of(views, p, cx, cy, split)
+            size = mt.group(1).upper()
+            d = [seg_dist(cx, cy, ET.to_pt(v, *m["p0"][:2]), ET.to_pt(v, *m["p1"][:2])) for m in mine if norm(m["size"] or "") == size]
+            if not d or min(d) > REACH:
+                unclaimed.append({"text": text, "pt": [round(cx), round(cy)], "nearest_same_size_pt": round(min(d)) if d else None})
+        for o in (o for o in orphans if o["page"] == p):
+            v = ET.view_of(views, p, *o["pt"], split)
+            d = min((seg_dist(*o["pt"], ET.to_pt(v, *m["p0"][:2]), ET.to_pt(v, *m["p1"][:2])) for m in mine), default=1e9)
+            if d > FAR:
+                far.append(dict(o, nearest_pt=round(d)))
+        out[p] = {"unclaimed_callouts": unclaimed, "tags_beside_no_member": far}
+        print(f"p{p:02d}: {len(unclaimed)} callouts with no same-size member within {REACH:.0f} pt; "
+              f"{len(far)} unplaced tags beside no member {[o['text'] for o in far][:6]}")
+    os.makedirs(os.path.join(sd, "check"), exist_ok=True)
+    json.dump(out, open(os.path.join(sd, "check", "callout_sweep.json"), "w"), indent=1)
+
+
+if __name__ == "__main__":
+    assert SHAPE.match(norm("W460x52 (12)")) and SHAPE.match(norm("HSS324ØX13")).group(1) == "HSS324X13" and SHAPE.match(norm("2L6X6X1/2"))
+    main(os.path.abspath(sys.argv[1]))

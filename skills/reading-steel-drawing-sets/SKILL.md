@@ -16,8 +16,12 @@ A drawing set is read twice. Scripts read everything the vector and text layers 
 - **Set the ledger's plan extent to the drawing area before freezing.** An extent estimated from where member strokes cluster cuts off a thinly drawn strip at the sheet edge, and its callouts reach neither a ledger row nor a reader region. Compare the ledger against one run over the whole sheet: every extra row is a callout the readers will never see.
 - **Read rotated and tagged text as whole lines from the PDF library, not from a plain text dump.** A plain dump clips rotated digits (a force tag loses its first digit) and splits a rotated callout into fragments, so members on a skewed grid line never reach the ledger.
 - **A tag belongs to a member only by a stated geometric rule**: parallel to it, within a set distance of its line, nearer one end than the other. Write the rule in the script, count the unclaimed tags per sheet, and look at them.
+- **Read force tags as text spans, and require the drawn box where tags are boxed numbers.** A tag can share a text line with a callout ("100 W410x39 (11)"); a bare number is a tag only inside its box, since stud counts and dimensions are numbers too.
 - **Typical notes outrank tag counts.** "Typical along this line" means more pieces than tags. Count the drawn strokes, and report tags and strokes side by side when they differ.
 - **One transform from sheet points to model coordinates per plan**, checked against every dimension string on the grid before anything is built on it.
+- **Fix the frame and the output schema in the skeleton prompts, not after.** State the axes (X along the numbered grids, Y along the lettered grids, origin, units), one transform form for every sheet and view (affine: X = a·x + b·y + c, Y = d·x + e·y + f), and that every reader returns positions in that frame. Readers left to choose will differ (one swapped X and Y), and each difference costs per-set assembly code. Assert one known column against the grid table before assembling.
+- **On a rotated page, crops and drawing use different coordinates.** A pixmap clip takes displayed-page points; drawing on the page (marks, overlays) takes unrotated points, so multiply by the derotation matrix only when drawing. Put the right form in the brief, since readers copy it.
+- **Normalise designations before parsing**: spaces, lower-case x, and symbols such as a diameter sign (HSS324ØX13). Then assert that every sized member resolves to a weight.
 
 ## Reader agents
 
@@ -29,6 +33,7 @@ A drawing set is read twice. Scripts read everything the vector and text layers 
 - **Compare verdicts across floors once all are read.** The same plan line read as a cantilever tip on one floor and as a drafting overrun on another is a finding. Settle it with one geometric rule for all floors and send the underlying question to the engineer.
 - **A second reader of the same sheet is worth its cost only where no script can check the first.** For elevation sheets a script gate (every mark label claimed by exactly one member, every member lying on a drawn stroke) replaced the duplicate reader.
 - **Readers of a private drawing set get no web access.** Search queries leak project details.
+- **Bracing markers and stacked members are not corrections.** Readers add plan bracing markers (VXB and the like) and members stacked on one plan line at another height (HI over LO). A marker is not a member, since the braces come from the elevations. A stacked member is a second member. Neither replaces the ledger row on that line.
 
 ## Elevations and details
 
@@ -58,11 +63,18 @@ A drawing set is read twice. Scripts read everything the vector and text layers 
 | Tag values look truncated | Rotated text clipped by a plain text dump |
 | Edge members on a skewed grid line missing on every floor | Rotated callouts fragmented in the text layer, so no ledger row |
 | A strip of members along a sheet edge missing on both sheets that draw it | Ledger extent taken from the stroke cluster clipped the strip; no ledger row, no reader region |
+| A ledger member vanishes where a reader added an unsized item on its line | A bracing marker or stacked member treated as a correction of the row |
+| A whole member class weighs nothing | A designation with a symbol or odd spacing did not parse, and the check shared the estimate's parser |
 | Reader answers no longer match the rows | Ledger re-run after it was frozen |
 | Two members on one line | A callout tied to the wrong line; the reader added the right member and the ledger row was kept |
 | A reader's delta lists things the model has | Delta computed against an older model |
 | Same line treated differently from floor to floor | Per-floor verdicts never compared |
 | Tips or ends half a foot too long | Extraction padded an unsupported end and the pad was never removed |
+
+## Cost
+
+- **Agent reading is the cost.** One skeleton reader per concern ran at roughly 0.3-0.5M tokens. Region readers ran at about 80k tokens per region of about 40 ledger rows. Anything a script can settle (tag ties, plan extent, unlabeled strokes, sheet transforms from drawn grid lines) should be settled before a reader sees the region, and the reader asked only the rest.
+- **Reuse the saved workflow scripts** (`.claude/workflows/steel-skeleton-read.js`, `steel-region-readers.js`) and a brief with the set's sheet map; pass the set folder as an argument. Rewritten prompts drift in schema, and schema drift costs assembly code.
 
 ## Provenance
 

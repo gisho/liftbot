@@ -1,0 +1,156 @@
+"""True steel sections as viewer meshes, shared by every drawing set (promoted from the pilot builder).
+
+member_mesh(member, shapes) builds a member's section (W/M/S/HP, C/MC, WT, L, rectangular and round HSS, from the AISC
+dimensions in the connection database's Shapes.csv) as outward-wound plates in one mesh, along p0 -> p1 in FEET
+(X/Y plan, Z up). Beams hang from p0/p1 as top of steel; columns take "web" ("x"|"y": direction of the web line);
+"roll" turns a section 90 degrees; "cope" {"a"|"b": [top_in, bottom_in]} cuts the flanges back at an end.
+Joists (kind "joist") are drawn as chords and web rods. Output vertices are in metres.
+"""
+import csv
+import json
+import math
+import os
+import re
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+REPO = os.path.normpath(os.path.join(HERE, ".."))
+from model_export_core import build_model_dict  # noqa: E402
+
+FT, IN = 0.3048, 0.0254
+SHAPES = os.path.join(REPO, "manuals", "Connection_Database-AISC", "Shapes.csv")
+FRAC = {"0.125": "1/8", "0.188": "3/16", "0.1875": "3/16", "0.250": "1/4", "0.25": "1/4", "0.313": "5/16", "0.3125": "5/16",
+        "0.375": "3/8", "0.500": "1/2", "0.5": "1/2", "0.625": "5/8", "0.750": "3/4", "0.75": "3/4", "0.875": "7/8"}
+
+
+def load_shapes():
+    out = {}
+    for r in list(csv.reader(open(SHAPES, encoding="utf-8")))[3:]:
+        if r[1]:
+            f = lambda i: float(r[i]) if r[i] not in ("", "-", "–") else 0.0
+            out[r[1].upper()] = {"type": r[0], "kind": r[4], "d": f(6), "bf": f(7), "tw": f(8), "tf": f(9)}
+    return out
+
+
+def norm(size):
+    s = re.sub(r"\s+", "", size.upper().replace("×", "X"))
+    m = re.match(r"(HSS[\d.]+X[\d.]+X)(0?\.\d+)$", s)
+    if m and FRAC.get(m.group(2).lstrip("0") if m.group(2).startswith("0") else m.group(2)) is None:
+        pass
+    if m:
+        dec = m.group(2) if m.group(2).startswith("0") else "0" + m.group(2)
+        s = m.group(1) + FRAC.get(dec, FRAC.get(dec.rstrip("0"), dec))
+    m = re.match(r"(L[\d.]+X[\d.]+X)(0\.\d+)$", s)
+    if m:
+        s = m.group(1) + FRAC.get(m.group(2), m.group(2))
+    return s
+
+
+def rects(sec, size):
+    """Section as rectangles (w0, w1, h0, h1) in inches: w across the flange, h along the depth."""
+    t = sec["type"]
+    d, bf, tw, tf = sec["d"], sec["bf"], sec["tw"], sec["tf"]
+    if t in ("W", "M", "S", "HP"):
+        return [(-bf / 2, bf / 2, d / 2 - tf, d / 2), (-tw / 2, tw / 2, -d / 2 + tf, d / 2 - tf), (-bf / 2, bf / 2, -d / 2, -d / 2 + tf)]
+    if t in ("C", "MC"):
+        return [(0, bf, d / 2 - tf, d / 2), (0, tw, -d / 2 + tf, d / 2 - tf), (0, bf, -d / 2, -d / 2 + tf)]
+    if t in ("WT", "ST", "MT"):
+        return [(-bf / 2, bf / 2, d / 2 - tf, d / 2), (-tw / 2, tw / 2, -d / 2, d / 2 - tf)]
+    if t == "L":
+        leg_v, leg_h, th = d, bf or d, tw or tf
+        return [(0, th, -leg_v / 2, leg_v / 2), (th, leg_h, -leg_v / 2, -leg_v / 2 + th)]
+    if t == "HSS" and sec["kind"] == "box":
+        H, B, w = d, bf, tw
+        return [(-B / 2, B / 2, H / 2 - w, H / 2), (-B / 2, B / 2, -H / 2, -H / 2 + w), (-B / 2, -B / 2 + w, -H / 2 + w, H / 2 - w), (B / 2 - w, B / 2, -H / 2 + w, H / 2 - w)]
+    if t in ("HSS", "PIPE"):          # round: 12-sided ring of segments
+        R, w, n = d / 2, tw or 0.25, 12
+        out = []
+        for k in range(n):
+            a = 2 * math.pi * k / n
+            out.append(("seg", R, w, a, 2 * math.pi / n))
+        return out
+    raise KeyError(size)
+
+
+def box_mesh(verts, faces, p0, ax, uw, uh, r, length):
+    """Append an outward-wound box: rectangle r in the (uw, uh) plane, extruded from p0 along ax for `length` (m)."""
+    w0, w1, h0, h1 = (v * IN for v in r)
+    base = len(verts)
+    for (w, h) in ((w0, h0), (w1, h0), (w1, h1), (w0, h1)):
+        for s in (0, length):
+            verts.append(tuple(p0[i] + ax[i] * s + uw[i] * w + uh[i] * h for i in range(3)))
+    # vertex index: corner c (0..3) at end e (0/1) -> base + 2c + e
+    v = lambda c, e: base + 2 * c + e
+    quads = [[v(0, 0), v(3, 0), v(2, 0), v(1, 0)], [v(0, 1), v(1, 1), v(2, 1), v(3, 1)]]
+    for c in range(4):
+        n = (c + 1) % 4
+        quads.append([v(c, 0), v(n, 0), v(n, 1), v(c, 1)])
+    faces += quads
+
+
+def frame(p0, p1, kind, web):
+    ax = [p1[i] - p0[i] for i in range(3)]
+    L = math.sqrt(sum(a * a for a in ax))
+    ax = [a / L for a in ax]
+    if kind == "column":                       # depth along the web line
+        uh = [1.0, 0.0, 0.0] if web == "x" else [0.0, 1.0, 0.0]
+    else:                                      # depth vertical-ish, in the plane of the axis and z
+        z = [0.0, 0.0, 1.0]
+        dot = sum(ax[i] * z[i] for i in range(3))
+        uh = [z[i] - dot * ax[i] for i in range(3)]
+        n = math.sqrt(sum(a * a for a in uh))
+        uh = [a / n for a in uh] if n > 1e-6 else [1.0, 0.0, 0.0]
+    uw = [ax[1] * uh[2] - ax[2] * uh[1], ax[2] * uh[0] - ax[0] * uh[2], ax[0] * uh[1] - ax[1] * uh[0]]
+    # right-handed (uw, uh, ax) keeps every box outward
+    return ax, uw, uh, L
+
+
+def member_mesh(m, shapes):
+    p0 = [c * FT for c in m["p0"]]
+    p1 = [c * FT for c in m["p1"]]
+    verts, faces = [], []
+    if m["kind"] == "joist":
+        depth = (m.get("depth_in") or 20) * IN
+        ax, uw, uh, L = frame(p0, p1, "beam", None)
+        top = [p0[i] - uh[i] * 1.0 * IN for i in range(3)]
+        for h in (0, -depth + 2 * IN):   # chords ~ double angles: 2 x 1.5 in2 (about 5 lb/ft each)
+            box_mesh(verts, faces, [top[i] + uh[i] * h for i in range(3)], ax, uw, uh, (-1.5, 1.5, -0.5, 0.5), L)
+        for s0 in (0.0, L - 4 * IN):              # joist shoes (seats): 4" deep, 5" wide, 4" long at each end
+            shoe = [top[i] + ax[i] * s0 - uh[i] * 0 for i in range(3)]
+            box_mesh(verts, faces, shoe, ax, uw, uh, (-2.5, 2.5, -4, 1), 4 * IN)
+        n = max(2, int(L / (depth * 1.6)))
+        for k in range(n):                       # web diagonals as thin boxes
+            s0, s1 = L * k / n, L * (k + 1) / n
+            a = [top[i] + ax[i] * s0 + (uh[i] * (-depth + 2 * IN) if k % 2 else 0) for i in range(3)]
+            b = [top[i] + ax[i] * s1 + (0 if k % 2 else uh[i] * (-depth + 2 * IN)) for i in range(3)]
+            dax, duw, duh, dL = frame(a, b, "brace", None)
+            box_mesh(verts, faces, a, dax, duw, duh, (-0.375, 0.375, -0.375, 0.375), dL)   # 3/4 in web rods
+        return verts, faces
+    sec = shapes[norm(m["size"])]
+    ax, uw, uh, L = frame(p0, p1, m["kind"], m.get("web"))
+    rs = rects(sec, m["size"])
+    if m.get("roll"):                   # section turned 90 deg: HSS long side horizontal, channel on the flat (web on top)
+        rs = [(h0, h1, -w1, -w0) for (w0, w1, h0, h1) in rs]
+    if m["kind"] in ("beam", "link") and m.get("top_of_steel", True):
+        top = max(r[3] for r in rs) if m.get("roll") else sec["d"] / 2
+        p0 = [p0[i] - uh[i] * top * IN for i in range(3)]             # hang from top of steel
+    cope = m.get("cope") or {}          # inches cut back from end a / b: {"a": [top, bottom], "b": [top, bottom]}
+    for k, r in enumerate(rs):
+        if cope and sec["type"] in ("W", "M", "S", "HP") and k in (0, 2):
+            j = 0 if k == 0 else 1
+            ca, cb = (cope.get("a") or [0, 0])[j] * IN, (cope.get("b") or [0, 0])[j] * IN
+            if ca or cb:
+                box_mesh(verts, faces, [p0[i] + ax[i] * ca for i in range(3)], ax, uw, uh, r, max(L - ca - cb, 0.01))
+                continue
+        if r[0] == "seg":
+            _, R, w, a, da = r
+            rr = (R * math.cos(a) * 0 - 0, 0, 0, 0)
+            c, s = math.cos(a + da / 2), math.sin(a + da / 2)
+            seg_w = 2 * R * math.sin(da / 2)
+            q0 = [p0[i] + (uw[i] * c + uh[i] * s) * (R - w / 2) * IN for i in range(3)]
+            tw_ = [-uw[i] * s + uh[i] * c for i in range(3)]
+            rad = [uw[i] * c + uh[i] * s for i in range(3)]
+            box_mesh(verts, faces, q0, ax, tw_, rad, (-seg_w / 2, seg_w / 2, -w / 2, w / 2), L)
+        else:
+            box_mesh(verts, faces, p0, ax, uw, uh, r, L)
+    return verts, faces

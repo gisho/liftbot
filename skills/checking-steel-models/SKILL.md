@@ -19,6 +19,13 @@ Each check asks one question in a different way from how the model was built, an
 | Piece clash | Do two assumed pieces at one joint overlap (a splice and a gusset on one column)? | 0 overlaps |
 | Work points against elevations | Does each brace work point lie on a beam line the elevations draw? | Every measured end matched within tolerance |
 | Stroke coverage | Does every drawn stroke of a member class have a member on it? | 0 uncovered strokes, per level |
+| Callout sweep | Does every size designation printed on a plan (anywhere in a text line) have a member of that size within reach? | Only notes and legends left, each named |
+| Levels against elevations | Does each level rule agree with the elevations (scaled beam centreline + d/2 against the T/steel rule)? | Within scale tolerance, or a question |
+| Workbook totals | Does the recalculated workbook show 0 formula errors, and does every Summary row equal totals computed straight from the model? | 0 errors, 0 mismatches, and 0 sized members without a weight (counted with a parser other than the estimate's) |
+| One connection per end | Does every supported beam end have exactly one connection, or a recorded reason (non-scheduled shape, guard rail, unsized)? | 0 ends with two; reasons listed |
+| Brace ends in gussets | Is every frame brace end in exactly one gusset joint? | 0 loose, 0 twice |
+| Connection pass gate | Did placing connections change the member or support files? | Byte-identical |
+| Tag assignment | Do sampled ends carry the tag printed beside them? (`tools/tag_check.py` renders a dozen) | Each mismatch named; force-driven counts called unchecked until done |
 | Labels claimed once | Is each mark label on an elevation claimed by exactly one member, and does each member lie on a stroke? | Every label once, 0 members off strokes |
 | Merge gate | Did every region come back and answer every id exactly once? | All regions of the sheet |
 | Additive layer gate | Did adding a layer change the frame? | Frame outputs byte-identical with and without it |
@@ -48,6 +55,8 @@ Each check asks one question in a different way from how the model was built, an
 | A check newly passes after an edit to the check | Predicate redefined; report it |
 | Stroke coverage fails only at short host stubs | Strokes drawn past the host's end; widen the extent, do not drop the stroke |
 | A reader gate passes with fewer labels than members | Unlabelled pieces; list them as questions |
+| A strip of members missing along a sheet edge | The ledger extent clipped it; stroke coverage and the callout sweep both catch it |
+| Ramp members unreached although drawn on their girders | Support search compared heights across a slope; compare level labels |
 
 ## Closing honestly
 
