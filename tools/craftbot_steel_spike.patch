@@ -1,0 +1,230 @@
+diff --git a/tools/API.md b/tools/API.md
+index ace1f4f..f0163b0 100644
+--- a/tools/API.md
++++ b/tools/API.md
+@@ -217,10 +217,18 @@ Contact check: every member must touch something.
+ Full-face bearing checks for explicit horizontal convex member/support faces.
+ 
+ - `check_bearing(foot, seat, tol=1e-06)`: Check full containment and coplanarity of ordered horizontal convex XYZ faces, returning a metric report in metres and square metres.
+ - `check_pairs(pairs, objects=None, tol=1e-06)`: Check explicit Blender member/support face pairs, returning named reports with failures for missing or unsupported geometry.
+ 
++### `check_connections.py`
++
++Load-path check: every structural member reaches the ground through real face contacts, and carries its ends on something.
++
++- `check_load_path(records, unit=1.0)`: Report dict: roots, root_kind, unreached, open_ends, unsupported, members, ok.
++- `report(result, limit=80)`: 
++- `scene_records(meshes=None)`: Records of the mesh objects of the current Blender scene, in metres.
++
+ ### `triage.py`
+ 
+ Overlap triage: group penetrating pairs into name families (pure Python).
+ 
+ 
+diff --git a/tools/API_FABRICATION.md b/tools/API_FABRICATION.md
+index 10b176b..7c64166 100644
+--- a/tools/API_FABRICATION.md
++++ b/tools/API_FABRICATION.md
+@@ -16,10 +16,11 @@ stands at cross(right, up), so `Drawing(members, X, Z)` is the elevation seen fr
+ 
+ Export the mesh members of a Blender scene as members.json for fabrication.
+ 
+ - `group_path(collection)`: Collection path 'Parent/Child' of a collection, as the experiment scripts name them.
+ - `check_outward(meshes)`: Assert that every face normal of every (convex) mesh points away from the mesh centre.
++- `custom_props(o)`: An object's simple custom properties (strings, numbers, number arrays) as plain values.
+ - `collect_members(scale, exp_id='', default_stock=None)`: Members of the current scene in model mm at 1:`scale`; `default_stock` tags the meshes that have no `stock` property.
+ - `write_members(path, scale, exp_id='', stick_length=300, default_stock=None, **extra)`: Write members.json: scale, stick length, any `extra` keys the drawings need (frame lines, levels) and the members.
+ - `scene_extent()`: Real extents (x, y, z) in metres of all mesh objects in the scene.
+ 
+ ### `cutlist.py`
+diff --git a/tools/README.md b/tools/README.md
+index a9f4fd7..381aa8b 100644
+--- a/tools/README.md
++++ b/tools/README.md
+@@ -72,11 +72,12 @@ python tools/sheet_png.py <set>/svg/21_axonometric.svg out.png [--zoom LEFT TOP
+ | `views_cycles_layer_series.py`, `presentation_facades.py` | Four matched full/open/frame views. Visibility comes from `layers.py`; facade labels support cardinal and signed-axis names with a geometric fallback. |
+ | `compose_presentation_batch.py` | Apply the default Grade 3 Levels adjustment and adaptive 1 px line composite to every source pair, then write a manifest and HTML gallery. |
+ | `render_gallery.py` | Build a local HTML comparison gallery from a Cycles `<prefix>_settings.json`, with palette/light filters, a foundation toggle and full-resolution links. No Python dependencies. |
+ | `run_experiment_headless.py` | The original minimal runner (four views, no outlines, no check). Kept for the README examples. |
+ | `check_overlaps.py` | Separating-axis interpenetration check over every pair of mesh objects; run on a saved `.blend` or import `find_overlaps`. Cannot see missing geometry, so always look at the renders too. |
+-| `check_contacts.py` | Contact check: every mesh object must have another within 2 mm (touching counts). Lists floating members, which the overlap check cannot see: treads on nothing, boards nailed to nothing, studs short of their plate. |
++| `check_contacts.py` | Contact check: every mesh object must have another within 2 mm (touching counts). Lists floating members, which the overlap check cannot see: treads on nothing, boards nailed to nothing, studs short of their plate. Objects sharing a `member` custom property (the plates of one steel section) count as one body. |
++| `check_connections.py` | Load-path check for models whose pieces carry a `member` id (`render_views.py` runs it automatically then): a contact graph from opposed coplanar face patches of real area, searched from footings (or base plates when there are none). Lists unreached members, beam and brace ends with no contact, columns with nothing under them, and deck or cladding touching no reached member. Pure-Python core `check_load_path(records, unit)` plus a Blender adapter; tested in `tests/test_check_connections.py`. |
+ | `check_bearing.py` | Full-foot bearing on explicitly paired horizontal convex faces: checks coplanarity, polygon containment, supported area and edge overhang. Pure-Python core plus Blender mesh-face adapter; complements contact and overlap checks. |
+ | `triage.py` | Groups penetrating pairs into name families (pure Python): one row per geometric cause with a count, depth and example, so a version with hundreds of pairs reads as three or four fixes. |
+ | `api_card.py` | Generates `API.md`, the compact card of every kit function and class with signature and first docstring sentence, from the source with `ast`, and `API_FABRICATION.md`, the same for the fabrication kit (kept apart so the Builder's card stays under its size limit). `--check` fails when either card is stale. Agents read the cards, not the modules. |
+ | `closeout.py` | One command per close-out: `version NN vXX` (export, layers bake and audit, index, view set, renders, viewer screenshot) and `run NN --session-id ID` (rationale sections, hand-off files, prompt file, callouts, API card, index, transcript copy last). Accepts explicit Claude/Codex `--transcript-source`; archives only after all checks pass. `--no-archive` writes a separate preflight report. |
+ | `experiment_template.py` | Starting point for a new experiment script (parameter block, derived levels, kits, named collections). Renders clean through `render_views.py`. |
+@@ -86,10 +87,11 @@ python tools/sheet_png.py <set>/svg/21_axonometric.svg out.png [--zoom LEFT TOP
+ 
+ ```
+ blender --background --python tools/render_views.py -- <experiment.py> <abs_out_prefix> [--views views.py] [--lib <dir>] [--only 01,02] [--tol 1.0]
+ blender --background model.blend --python tools/check_overlaps.py -- [tolerance_mm]
+ blender --background model.blend --python tools/check_contacts.py -- [tolerance_mm] [ignore_prefix,...]
++blender --background model.blend --python-exit-code 1 --python tools/check_connections.py
+ blender --background model.blend --python-exit-code 1 --python tools/check_bearing.py -- bearings.json [--tol-mm 0.001]
+ python tools/api_card.py [--check]
+ python tools/closeout.py version 14 v09 [--agent "Opus 5.1"]
+ python tools/closeout.py run 14 --session-id <id> [--agent "Opus 5.1"]
+ node tools/capture_knoll.mjs [--model <exp>/<agent>_<v>.json] [--style mono] [--help]
+@@ -342,6 +344,7 @@ experiment has more than one run folder.
+ ## Tests
+ 
+ ```
+ python -m unittest discover tools/tests                                   # pure-Python modules
+ blender --background --python tools/tests/blender_smoke.py                # every Blender kit, 0 overlaps expected
++blender --background --factory-startup --python-exit-code 1 --python tools/tests/load_path_smoke.py   # member-grouped contacts, load path, member props
+ ```
+diff --git a/tools/api_card.py b/tools/api_card.py
+index bd7c3f9..1b128cb 100644
+--- a/tools/api_card.py
++++ b/tools/api_card.py
+@@ -18,11 +18,11 @@ import ast
+ import os
+ import sys
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ MODULES = ["craftbot_lib", "geometry2d", "planes", "ruled", "framing", "sheathing"]
+-HARNESS = ["render_views", "sheet_png", "check_overlaps", "check_contacts", "check_bearing", "triage", "closeout",
++HARNESS = ["render_views", "sheet_png", "check_overlaps", "check_contacts", "check_bearing", "check_connections", "triage", "closeout",
+            "export_all_models", "layers", "callouts", "api_card"]
+ # Fabrication kit: runs without Blender on members.json (export_members.py writes it from Blender).
+ FABRICATION = ["export_members", "cutlist", "drafting", "title_blocks", "hidden_lines", "vector_pdf", "qr_code", "drawing_assets",
+                "fonts", "newsprint", "organigram"]
+ OUT = os.path.join(HERE, "API.md")
+@@ -95,11 +95,11 @@ def build():
+     for m in FABRICATION:
+         out += module_card(m, False)
+     out += ["## Harness scripts (run from the repo root)", ""]
+     for m in HARNESS:
+         if os.path.isfile(os.path.join(HERE, m + ".py")):
+-            out += module_card(m, m == "check_bearing")
++            out += module_card(m, m in ("check_bearing", "check_connections"))
+     return "\n".join(out).rstrip() + "\n"
+ 
+ 
+ def build_fabrication():
+     out = ["# tools/ fabrication kit API card", "",
+diff --git a/tools/check_contacts.py b/tools/check_contacts.py
+index 17a1404..f573ceb 100644
+--- a/tools/check_contacts.py
++++ b/tools/check_contacts.py
+@@ -58,23 +58,29 @@ def _gap(a, b):
+ 
+ 
+ def find_floating(meshes=None, tol=0.002, ignore=()):
+     """Names of mesh objects with no other mesh within `tol`. `ignore`
+     lists name prefixes to leave out of the report (not out of the test:
+-    an ignored object still counts as a support for others)."""
++    an ignored object still counts as a support for others).
++
++    Objects sharing a `member` custom property (the plates of one steel
++    section) are one body: they never count as each other's support, and
++    a floating body is reported once, by its member id."""
+     if meshes is None:
+         meshes = [o for o in bpy.data.objects if o.type == "MESH" and len(o.data.vertices) >= 4]
++    body = {o.name: o.get("member") or o.name for o in meshes}
+     hulls = [(o.name, hull(o)) for o in meshes]
+-    touched = {name: False for name, _ in hulls}
++    touched = dict.fromkeys(body.values(), False)
+     for (name_a, a), (name_b, b) in itertools.combinations(hulls, 2):
+-        if touched[name_a] and touched[name_b]:
++        ka, kb = body[name_a], body[name_b]
++        if ka == kb or (touched[ka] and touched[kb]):
+             continue
+         if any(a[3][i] > b[4][i] + tol or b[3][i] > a[4][i] + tol for i in range(3)):
+             continue
+         if _gap(a, b) <= tol:
+-            touched[name_a] = touched[name_b] = True
+-    return [n for n, t in touched.items() if not t and not any(n.startswith(p) for p in ignore)]
++            touched[ka] = touched[kb] = True
++    return [k for k, t in touched.items() if not t and not any(k.startswith(p) for p in ignore)]
+ 
+ 
+ def report_floating(names, n_members, tol=0.002, limit=None):
+     print(f"CONTACT CHECK: {n_members} members, {len(names)} floating (nothing within {tol * 1000:.0f} mm)")
+     for n in (names if limit is None else names[:limit]):
+diff --git a/tools/closeout.py b/tools/closeout.py
+index 925a8e4..bb1fcd5 100644
+--- a/tools/closeout.py
++++ b/tools/closeout.py
+@@ -60,10 +60,12 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ TOOLS = os.path.join(REPO, "tools")
+ sys.path.insert(0, TOOLS)
+ from export_all_models import find_blender, agent_slug, resolve_run_folder, run_folders  # noqa: E402
+ 
+ CHROME_DEFAULT = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
++if sys.platform == "darwin":
++    CHROME_DEFAULT = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+ SESSIONS_DIR = os.path.join(os.path.expanduser("~"), ".claude", "projects")
+ RATIONALE_SECTIONS = ["0", "1", "2", "3", "3b", "4", "5", "6", "6b", "7", "8", "9", "10"]
+ 
+ 
+ def experiment_dir(exp):
+diff --git a/tools/export_all_models.py b/tools/export_all_models.py
+index 5749198..3c9e18f 100644
+--- a/tools/export_all_models.py
++++ b/tools/export_all_models.py
+@@ -37,10 +37,11 @@ MODELS_DIR = os.path.join(REPO_ROOT, "viewer", "models")
+ EXPORTER = os.path.join(REPO_ROOT, "tools", "export_model_json.py")
+ RESERVED_DIRS = {"input", "references"}   # every other subfolder of an experiment is a run folder
+ KNOWN_BLENDERS = [
+     r"C:\Program Files\Blender Foundation\Blender 4.3\blender.exe",
+     r"C:\Program Files\Blender Foundation\Blender 5.1\blender.exe",
++    "/Applications/Blender.app/Contents/MacOS/Blender",
+ ]
+ 
+ 
+ def find_blender(cli_path):
+     for candidate in [cli_path, os.environ.get("CRAFTBOT_BLENDER")] + KNOWN_BLENDERS:
+diff --git a/tools/export_members.py b/tools/export_members.py
+index bb27016..ef64630 100644
+--- a/tools/export_members.py
++++ b/tools/export_members.py
+@@ -51,10 +51,16 @@ def check_outward(meshes):
+         centre = sum((v.co for v in o.data.vertices), Vector())/len(o.data.vertices)
+         for face in o.data.polygons:
+             assert face.normal.dot(face.center-centre) > 0, ('face wound inwards', o.name)
+ 
+ 
++def custom_props(o):
++    """An object's simple custom properties (strings, numbers, number arrays) as plain values."""
++    return {k: (o[k].to_list() if hasattr(o[k], 'to_list') else o[k]) for k in o.keys()
++            if isinstance(o[k], (str, int, float)) or hasattr(o[k], 'to_list')}
++
++
+ def collect_members(scale, exp_id='', default_stock=None):
+     """Members of the current scene in model mm at 1:`scale`; `default_stock` tags the meshes that have no `stock` property."""
+     meshes = [o for o in bpy.data.objects if o.type == 'MESH']
+     check_outward(meshes)
+     k = 1000/scale
+@@ -66,10 +72,11 @@ def collect_members(scale, exp_id='', default_stock=None):
+         members.append({
+             'name': o.name,
+             'group': group,
+             'layer': classify(exp_id, group, o.name),
+             'stock': stock,
++            'props': custom_props(o),       # member, profile, role, conn, source... (steel kit)
+             'verts': [[round(c*k, 4) for c in (M@v.co)] for v in o.data.vertices],
+             'faces': [list(p.vertices) for p in o.data.polygons],
+         })
+     return members
+ 
+diff --git a/tools/render_views.py b/tools/render_views.py
+index fec8a2b..70d93a3 100644
+--- a/tools/render_views.py
++++ b/tools/render_views.py
+@@ -357,6 +357,13 @@ if do_check:
+         for p, a, b in hits:
+             f.write(f"{p * 1000:8.1f} mm  {a}  x  {b}\n")
+     print(format_families(families(hits)))
+     # contact check: members that touch nothing (the overlap check cannot see them)
+     report_floating(find_floating(meshes, 0.002), len(meshes), 0.002, limit=80)
++    # load path: steel models (pieces carry a `member` id) must reach the ground through real contacts
++    if any(o.get("member") for o in meshes):
++        from check_connections import check_load_path, report as report_load_path, scene_records
++        try:
++            report_load_path(check_load_path(scene_records(meshes)))
++        except ValueError as exc:  # a non-convex or inward-wound piece: report it, keep the renders
++            print(f"LOAD PATH: not run: {exc}")
+ print("DONE")

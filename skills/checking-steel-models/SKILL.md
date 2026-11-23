@@ -1,0 +1,58 @@
+---
+name: checking-steel-models
+description: Use when verifying a steel frame model against its drawing set, before declaring a model version done, after merging a new reading into the model, or when a check's count changes between versions.
+---
+
+# Checking steel models
+
+## Overview
+
+Each check asks one question in a different way from how the model was built, and prefers a witness the build did not use: a second drawing view, the drawn strokes, a count a reader supplied. A check that passes says only what its predicate tests. A check that was changed to pass must say so in the handoff.
+
+## The standing checks
+
+| Check | Question | Passes when |
+|---|---|---|
+| Support graph | Is every member reached from the column bases through connections, and is every beam and joist end supported? | 0 members listed |
+| Both ends on one support | Was a back-span or an overhang cut off? | 0, leaving out pieces that sit on one host by design |
+| Joint gaps | Does each connected end touch its support in plan and in level? | Residuals listed by joint class and each class explained |
+| Piece clash | Do two assumed pieces at one joint overlap (a splice and a gusset on one column)? | 0 overlaps |
+| Work points against elevations | Does each brace work point lie on a beam line the elevations draw? | Every measured end matched within tolerance |
+| Stroke coverage | Does every drawn stroke of a member class have a member on it? | 0 uncovered strokes, per level |
+| Labels claimed once | Is each mark label on an elevation claimed by exactly one member, and does each member lie on a stroke? | Every label once, 0 members off strokes |
+| Merge gate | Did every region come back and answer every id exactly once? | All regions of the sheet |
+| Additive layer gate | Did adding a layer change the frame? | Frame outputs byte-identical with and without it |
+| Reader checksum | Do piece counts per floor equal what the readers counted? | Equal on every floor |
+| Self-check asserts | Does each geometry helper give known answers on small cases? | Module runs clean |
+
+## Rules
+
+- **Use an independent witness.** The frame elevations confirm levels the plans only tag. Drawn strokes confirm members the callouts miss. A check that re-reads the model's own input cannot fail.
+- **A zero needs its own debugging pass.** Break the model on purpose (restore the earlier pieces, drop a member) and confirm the check finds it. A clash check that reports 0 on the new model and finds the known clashes on the old one has earned its zero.
+- **A check exits non-zero on failure**, so a chained run stops.
+- **Redefining a check is a change to report.** If the old predicate was wrong (it compared against lines the drawings draw eccentric), write what it tested before, what it tests now, and where the dropped comparison went (a question for the engineer).
+- **Explain every changed count.** Between versions, account for elements, weight and each residual class by class. "One more than before" is finished only when the one is named.
+- **Compare the same line across floors.** Tips per level, pieces of each class per level and length of each class per level are quick tables that expose a floor treated differently.
+- **Estimating flags are not design.** Utilisation over 1.0 from unverified formulas is a list for the engineer, with the basis stated beside the numbers.
+- **Look once.** Draw the new layer over the frame in plan and in elevation. A script confirms grid marks and bounding boxes; only a picture shows a facade mirrored or a storey shifted.
+
+## Failure signature table
+
+| Symptom | Likely cause |
+|---|---|
+| A member unreached from the bases after elevations changed | A support search with a level window narrower than the new offsets |
+| Pieces vanish when a slope is applied | A host search that reads one end of a sloping member |
+| Joists report free ends after a slope | The slope was applied to beams and not to the joists on them |
+| A beam with both ends on the same girder | First-found support at a doubled or skewed girder |
+| Element count drops with no member removed | Connection pieces replaced by another joint type; name the joints |
+| A check newly passes after an edit to the check | Predicate redefined; report it |
+| Stroke coverage fails only at short host stubs | Strokes drawn past the host's end; widen the extent, do not drop the stroke |
+| A reader gate passes with fewer labels than members | Unlabelled pieces; list them as questions |
+
+## Closing honestly
+
+State what was verified by script, what was looked at, and what was neither. Separate gaps that are closed from gaps closed only as a flagged value with a question. List the classes of steel that were not counted at all.
+
+## Provenance
+
+Distilled from a pilot takeoff of a multi-storey braced steel frame in which the support, clash, work-point, stroke-coverage and label checks were written alongside the model and re-run after every merge. The pilot's drawings and data are private and are not part of this repository. See also `reading-steel-drawing-sets` and `building-steel-frame-models`.

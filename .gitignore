@@ -1,0 +1,7 @@
+# Customer bid sets, pilot models and outputs, and licensed manuals stay local: never commit them.
+experiments/
+manuals/
+.env*.local
+__pycache__/
+*.pyc
+.DS_Store

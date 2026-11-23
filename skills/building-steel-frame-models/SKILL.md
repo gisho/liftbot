@@ -1,0 +1,58 @@
+---
+name: building-steel-frame-models
+description: Use when building or extending a 3D steel frame model from a drawing-set reading, which covers assembling members, applying true elevations, deriving supports and connections, adding miscellaneous steel, and tagging who supplies each piece.
+---
+
+# Building steel frame models
+
+## Overview
+
+The model is assembled in passes, and each pass owns one concern: members on nominal levels, support topology, true elevations, connections, then additive layers. A pass reads the output of the one before and never reaches back into it. Values the set does not give are either left out or carried with a flag, so the model never looks more certain than the drawings.
+
+## Pass order
+
+1. **Assemble** members from the frozen reading: beams from the plans, columns from the schedule, braces from the frame elevations, joists from the layout rules. Assert a checksum the readers supplied (pieces per floor).
+2. **Fix supports on nominal levels.** Every beam end finds a column, a crossing beam or a recorded reason for being free.
+3. **Apply true elevations** only after the topology is settled: seat-depth drops, roof slope, any level that is not a floor level.
+4. **Read end forces and size connections** from them.
+5. **Add the additive layers** (miscellaneous steel, railings): drawn and scoped, never part of the support graph.
+6. **Write** the viewer model, the member and connection files, the scope file and the question list.
+
+## Rules that held
+
+- **Topology on nominal levels, elevations last.** Searching for supports after members have moved by a seat depth here and a roof slope there needs a tolerance per case. Searching first needs one.
+- **After elevations move, every later elevation test must cover the sum of the offsets**, and must read a sloping member's level at the point being tested, not at one of its ends. Grep for every such test when a new offset is introduced.
+- **Take the nearest support, not the first within tolerance.** Where two girders meet at a skewed edge, the first one found is a matter of list order.
+- **An end drawn well past a support is an overhang; an end short of one is a gap.** Apply one rule to every floor. Remove any padding the extraction added to unsupported ends before measuring the overhang.
+- **A reader-added member on the line of a ledger row replaces that row.** The reader was correcting the line; keeping both doubles the steel.
+- **When members are renamed by a new reading, follow earlier fixes to them by geometry** (same kind, same level, ends within a tolerance) and print how many were followed and how many lost.
+- **Model a sloped surface as one function**, asserted at the spot levels the drawings print. Members take it at each end. Things that sit on a member take the member's level at their own position. Steel whose level is not given stays level and is flagged.
+- **Connection forces come from the drawings, in a fixed order of fallbacks**, each recorded on the row. Sized pieces are placed and then asserted inside their parent outline (bolts inside the gusset, the plate inside the column depth).
+- **Design checks added from memory are estimating flags.** Cite the clause, mark the formula unverified, report utilisation, and never resize a piece from it. Capacity design stays with the delegated engineer and is said so in the output.
+- **When two assumed pieces clash, change the one the drawings say least about**, keep it where it is drawn, and log the question.
+- **Miscellaneous steel never enters the frame lists.** Reader rows often carry the same kind and level words as frame members and would fall into every frame pass. The gate: frame outputs are byte-identical with and without the layer.
+- **One named constant per estimated value** (a scaled level, a plan offset the set leaves to another discipline, an assumed plate girth), flagged on every piece that uses it and listed in the question list.
+- **A scope tag on every element, with the note it comes from.** "Not stated" is a valid tag and is better than a guessed supplier.
+- **Weights come from the shape table and from plate dimensions**, never from mesh volume.
+- **Snapshot the data before each merge**, and merge one source at a time with the checks re-run in between.
+
+## Estimated, inferred, not given
+
+| Situation | In the model | In the output |
+|---|---|---|
+| Printed on the drawings | Used as is | Source sheet and note |
+| Scaled off linework that several views agree on | Used, as a named constant | Flag "estimated" and a question |
+| Inferred from a detail that covers a similar joint | Used | Flag "inferred" on each row and a question |
+| Left to another discipline or "to suit" | One flagged value per condition, or left out | Question; quantity only where a count exists |
+| Not in the set at all | Left out | Listed under "not counted" |
+
+## Closing a version
+
+- State each gap as closed, or as **closed with a flagged value and a question**. The second is not the first.
+- Explain every change in element count, weight and check residuals against the previous version, class by class.
+- List what was not counted and what was not looked at by eye.
+- Keep the question list in a file the next task can load. Notes in the conversation do not survive.
+
+## Provenance
+
+Distilled from a pilot takeoff of a multi-storey braced steel frame, carried through seven model versions from first assembly to connections, welds, railings and miscellaneous steel. The pilot's drawings and data are private and are not part of this repository. See also `reading-steel-drawing-sets` and `checking-steel-models`.
