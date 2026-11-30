@@ -15,10 +15,27 @@ VIEWER = os.path.join(TOOLS, "..", "experiments", "18_Steel_Takeoff", "_ss", "vi
 LAYERS = ["frame", "cladding ext", "cladding int", "stairs", "roof", "floors", "foundations", "connections", "welds", "other"]
 
 
+def left_handed(set_dir):
+    """True when the set's frame is left-handed seen from above (X right and Y down the page): the plan transform's
+    determinant is positive. The viewer then shows Y mirrored so the building is not drawn as its mirror image."""
+    path = os.path.join(set_dir, "skel", "grids.json")
+    for s in (json.load(open(path))["sheets"] if os.path.exists(path) else []):
+        t = (s or {}).get("transform") or {}
+        ax, ay = (t.get("X_ft"), t.get("Y_ft")) if "X_ft" in t else ((t.get("affine") or {}).get("X_ft"), (t.get("affine") or {}).get("Y_ft"))
+        if ax and ay:
+            return ax[0] * ay[1] - ax[1] * ay[0] > 0
+        if "kx" in t:
+            return False
+    return False
+
+
 def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connections=False):
     import build3d
     name = "model_members_display.json" if connections else "model_members.json"
     members = json.load(open(os.path.join(set_dir, "data", name)))
+    mirror = left_handed(set_dir)                                 # page y down with X right: show it as seen from above
+    if mirror:
+        members = [dict(m, p0=[m["p0"][0], -m["p0"][1], m["p0"][2]], p1=[m["p1"][0], -m["p1"][1], m["p1"][2]]) for m in members]
     shapes = build3d.load_shapes()
     records, skipped = [], []
     for m in members:
@@ -32,6 +49,10 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
     if connections:
         for r in json.load(open(os.path.join(set_dir, "data", "conn_meshes.json"))):
             layer = r.pop("layer", "connections")                    # plates and bolts: connections; weld beads: welds
+            if mirror:
+                v = r["verts"]
+                r["verts"] = [-c if i % 3 == 1 else c for i, c in enumerate(v)]
+                r["faces"] = [f[::-1] for f in r["faces"]]
             records.append((r, layer))
     model = build3d.build_model_dict(f"18_Steel_Takeoff/{folder}/{version}", [r for r, _ in records])
     model["layers"] = LAYERS

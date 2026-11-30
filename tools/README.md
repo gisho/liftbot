@@ -13,7 +13,8 @@ Skills: `skills/reading-steel-drawing-sets`, `building-steel-frame-models`, `che
 | Regions | workflow `.claude/workflows/steel-region-readers.js` `{dir, member_strokes, groups}` | reader answers |
 | Gate | `tools/reader_gate.py <set> <result.json>` | `verify/*.json`; every id answered once |
 | Read check | `tools/check_reads.py <set>` | reader geometry against drawn strokes |
-| Assemble | set `assemble.py` (per set until the skeleton schema is fixed everywhere) | `data/model_members.json` |
+| Assemble | `tools/assemble.py <set>` (fixed reader schema; optional `data/extra_members.json` for set-specific additions) | `data/model_members.json` |
+| Overlay | `tools/overlay.py <set>` | members drawn back on each plan sheet |
 | Column webs | `tools/column_webs.py <set>` (config `column_symbols`: pages, stroke) | web direction per column from the plan I symbols (assemble reads it) |
 | Supports | `tools/supports.py <set>` | support topology on nominal levels |
 | End tags | `tools/end_tags.py <set>` | force tags at member ends |

@@ -56,6 +56,9 @@ def main(sd, png, x, y, z, r=6.0, view="iso"):
             meshes.append((rec["collection"], pts, rec["faces"]))
     u, w = VIEWS[view]
     nrm = (u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0])
+    import steel_viewer
+    if steel_viewer.left_handed(sd):                            # draw left-handed sets as the viewer shows them (Y mirrored)
+        u, w, nrm = ((a[0], -a[1], a[2]) for a in (u, w, nrm))
     S, size = 900 / (2 * r * FT), 900
     c = [v * FT for v in centre]
     polys = []

@@ -18,7 +18,7 @@ import re
 import sys
 
 SHAPE = re.compile(r"(W\d+X[\d.]+|HSS[\d./X]+|C\d+X[\d.]+|MC\d+X[\d.]+|WT\d+X[\d.]+|L\d+X[\dX/.]+)", re.I)
-STUDS = re.compile(r"<(\d+)>|\((\d+)\)")
+STUDS = re.compile(r"<(\d+)>|\((\d+)\)|\[(\d+)\]")                # some sets print stud counts in square brackets
 CAMBER = re.compile(r"\(C=([^)]+)\)|\bc=(\S+)", re.I)
 NEAR, END_REACH, GAP, W_TOL = 18.0, 20.0, 4.5, 0.05
 
@@ -95,7 +95,7 @@ def ledger(set_dir, page, cfg):
         sys.exit(f"p{page:02d}: set plan_box (the drawing area, sheet pt) in config.json before building the ledger")
     box = cfg["plan_box"]
     inside = lambda x, y: box[0] <= x <= box[2] and box[1] <= y <= box[3]
-    tags = [l for l in data["lines"] if re.fullmatch(r"<\d+>|\(\d+\)|\(C=[^)]+\)|c=\S+", l["text"].strip(), re.I)]
+    tags = [l for l in data["lines"] if re.fullmatch(r"<\d+>|\(\d+\)|\[\d+\]|\(C=[^)]+\)|c=\S+", l["text"].strip(), re.I)]
     rows, used, seg_of, taken = [], set(), {}, set()
     for c in callouts(data["lines"]):
         x0, y0, x1, y1 = c["box"]
