@@ -3,12 +3,13 @@ tools/end_tags.py and connections. Beam and brace ends on a level with planes ta
 less the end's drop below the member's top (a knee brace or dropped end keeps its drop).
 
 skel/levels.json "planes": [{level, area_ft {"X": [lo, hi], "Y": [lo, hi]}, z [a, b, c] (Z_tos = a + b*X + c*Y, ft),
-points [[X, Y, Z_tos, "source"], ...] the plane was fitted through, basis}]. A ridge is two planes; a slope printed
-only as an arrow has none. An end on a shared edge takes the plane that holds the member's midpoint, and the first
+points [[X, Y, Z_tos, "source"], ...] the plane was fitted through, basis}]. A ridge is two planes; a slope with only
+an arrow and no height anywhere (printed, or scaled from a section) has none. An end on a shared edge takes the plane that holds the member's midpoint, and the first
 listed when the midpoint is on the edge too; an end inside no plane keeps its nominal z and is flagged. The nominal z
 stays on the member as "z_nominal" [z_p0, z_p1] and every run starts from it, so the pass is idempotent
 (tools/supports.py restores it and meets true-z steel with end_z). Columns and level-None members (frame braces,
-elevation-only steel) are not moved: their tops near a plane or its level and off the plane are listed (report only).
+elevation-only steel) are not moved: column and elevation-only tops near a plane or its level and off the plane are
+listed (report only; frame braces end at work points, not T/steel).
 Rewrites data/model_members.json when something changed; writes check/elevations.json.
 usage: python3 tools/elevations.py <set_dir>
 """
@@ -78,14 +79,17 @@ def apply(members, planes):
 
 
 def tops_off_plane(members, planes):
-    """Tops of columns and of level-None members (frame braces, elevation-only steel; never moved) under a plane, near it
+    """Tops of columns and of level-None members other than braces (elevation-only steel; never moved) under a plane, near it
     (within COL_WINDOW of the plane z or of a nominal z on its level: a top left at nominal on a ramp) and more than COL_TOL
-    off every such plane, listed once against the nearest. A level member's both ends are tops."""
+    off every such plane, listed once against the nearest. A level member's both ends are tops. Frame braces end at
+    work points on the beam centreline, not at T/steel, so they are not listed."""
     noms = collections.defaultdict(set)
     for m in (m for m in members if "z_nominal" in m):
         noms[m["level"]].add(max(m["z_nominal"]))                    # the member's top: a knee brace's low end is not the level
     out = []
-    for c in (m for m in members if m["kind"] == "column" or not m.get("level")):
+    # a brace ends at a work point; only a sloped elevation-only post, hanger or other row has a top to check
+    frame_brace = lambda m: m["kind"] == "brace" and not (m.get("collection") == "Elevation only" and (m.get("src") or {}).get("kind") != "brace")
+    for c in (m for m in members if m["kind"] == "column" or (not m.get("level") and not frame_brace(m))):
         for top in (q for q in (c["p0"], c["p1"]) if q[2] > max(c["p0"][2], c["p1"][2]) - 0.01):
             near = [(pl, plane_z(pl, top[0], top[1])) for pl in planes if inside(pl, top[0], top[1])]
             near = [(pl, z) for pl, z in near if min(abs(top[2] - v) for v in noms[pl["level"]] | {z}) <= COL_WINDOW]

@@ -170,33 +170,51 @@ def overlap(a, b, tol=0.5):
     return max(0.0, min(L, t[1]) - max(0.0, t[0]))
 
 
+def covered_ft(row, pieces):
+    """Length of row's plan line covered by the union of pieces projected on it (overlapping pieces count once)."""
+    (ax, ay), L = row["p0"][:2], math.dist(row["p0"][:2], row["p1"][:2])
+    ux, uy = (row["p1"][0] - ax) / L, (row["p1"][1] - ay) / L
+    total, reach = 0.0, 0.0
+    for lo, hi in sorted(sorted(max(0.0, min(L, (q[0] - ax) * ux + (q[1] - ay) * uy)) for q in (p["p0"], p["p1"])) for p in pieces):
+        total += max(0.0, hi - max(lo, reach))
+        reach = max(reach, hi)
+    return total
+
+
 def resolve(S, members):
-    """Same level, same line, overlapping: copies on two sheets or views keep the owner's; on one sheet a reader-added
-    member replaces the ledger row unless the reader marked it stacked. Then members outside their view's region go."""
-    drop, n_dup, replaced = set(), 0, []
+    """Same level, same line, overlapping. First, on one sheet, reader-added members replace the ledger row when together
+    they cover half of it (a short kicker on a girder's line is not a correction), unless the reader marked them stacked.
+    Then copies on two sheets or views keep the owner's, and members outside their view's region go."""
+    drop, n_dup, replaced, cover = set(), 0, [], collections.defaultdict(list)
     by_level = collections.defaultdict(list)
     for m in members:
         by_level[m["level"]].append(m)
-    for group in by_level.values():
-        for i, a in enumerate(group):
-            for b in group[i + 1:]:
-                if id(a) in drop or id(b) in drop or abs(a["p0"][2] - b["p0"][2]) > 0.5:
-                    continue
-                ov = overlap(a, b)
-                short = min(math.dist(a["p0"][:2], a["p1"][:2]), math.dist(b["p0"][:2], b["p1"][:2]))
-                if ov < max(1.0, 0.5 * short):
-                    continue
-                if (a["page"], a["view"]) != (b["page"], b["view"]):
-                    mid = [(a["p0"][k] + a["p1"][k]) / 2 for k in (0, 1)]
-                    va = next(v for v in S.views[a["page"]] if v["view"] == a["view"])
-                    drop.add(id(b) if S.owns(va, *mid) else id(a))
-                    n_dup += 1
-                elif (a["src"]["verdict"] == "added") != (b["src"]["verdict"] == "added"):
-                    add_m, row_m = (a, b) if a["src"]["verdict"] == "added" else (b, a)
-                    if add_m["src"]["kind"] == "stacked member":
+
+    def pairs():                                       # overlapping pairs, skipping members dropped so far
+        for group in by_level.values():
+            for i, a in enumerate(group):
+                for b in group[i + 1:]:
+                    if id(a) in drop or id(b) in drop or abs(a["p0"][2] - b["p0"][2]) > 0.5:
                         continue
-                    drop.add(id(row_m))
-                    replaced.append((row_m["name"], add_m["name"]))
+                    short = min(math.dist(a["p0"][:2], a["p1"][:2]), math.dist(b["p0"][:2], b["p1"][:2]))
+                    if overlap(a, b) >= max(1.0, 0.5 * short):
+                        yield a, b
+    for a, b in pairs():
+        if (a["page"], a["view"]) == (b["page"], b["view"]) and (a["src"]["verdict"] == "added") != (b["src"]["verdict"] == "added"):
+            add_m, row_m = (a, b) if a["src"]["verdict"] == "added" else (b, a)
+            if add_m["src"]["kind"] != "stacked member":
+                cover[id(row_m)].append((row_m, add_m))
+    for pieces in cover.values():
+        row_m = pieces[0][0]
+        if covered_ft(row_m, [p for _, p in pieces]) >= 0.5 * math.dist(row_m["p0"][:2], row_m["p1"][:2]):
+            drop.add(id(row_m))
+            replaced += [(row_m["name"], add_m["name"]) for _, add_m in pieces]
+    for a, b in pairs():
+        if (a["page"], a["view"]) != (b["page"], b["view"]):
+            mid = [(a["p0"][k] + a["p1"][k]) / 2 for k in (0, 1)]
+            va = next(v for v in S.views[a["page"]] if v["view"] == a["view"])
+            drop.add(id(b) if S.owns(va, *mid) else id(a))
+            n_dup += 1
     unowned = [m for m in members if id(m) not in drop and not S.owns(next(v for v in S.views[m["page"]] if v["view"] == m["view"]),
                                                                        (m["p0"][0] + m["p1"][0]) / 2, (m["p0"][1] + m["p1"][1]) / 2)]
     drop |= {id(m) for m in unowned}
@@ -205,13 +223,27 @@ def resolve(S, members):
 
 
 def columns(S):
-    out = []
+    """(column pieces, not_counted rows for columns without pieces and pieces without X_ft, Y_ft, z0_ft and z1_ft:
+    older columns.json forms)."""
+    out, skipped = [], []
     webs_path = os.path.join(S.sd, "data", "column_webs.json")
     webs = json.load(open(webs_path)) if os.path.exists(webs_path) else {}
-    for c in S.J("skel/columns.json")["columns"]:
+    cs = S.J("skel/columns.json").get("columns")
+    if cs is None:
+        print("WARNING: skel/columns.json has no 'columns' key (not the fixed schema?): no columns modelled")
+    for c in cs or []:
+        if not c.get("pieces"):
+            skipped.append({"page": None, "sheet": "column schedule", "id": c.get("id") or c.get("mark"), "size": None,
+                            "why": "column: no pieces list (not the fixed schema)", "note": ""})
         for k, pc in enumerate(c.get("pieces") or []):
             size = S.size(pc.get("size"))
             name = f"{size or 'UNSIZED'} column {c.get('mark') or c.get('id')} #{k}"
+            miss = [a for a, v in (("X_ft", c.get("X_ft")), ("Y_ft", c.get("Y_ft")), ("z0_ft", pc.get("z0_ft")), ("z1_ft", pc.get("z1_ft")))
+                    if not isinstance(v, (int, float))]
+            if miss:
+                skipped.append({"page": None, "sheet": "column schedule", "id": c.get("id") or c.get("mark"), "size": size,
+                                "why": f"column piece #{k}: no {', '.join(miss)}", "note": ""})
+                continue
             web = (webs.get(name) or {}).get("web") or {"X": "x", "Y": "y"}.get((c.get("web_along") or "").upper())
             flags = [] if size else ["size not given"]
             if not web:
@@ -224,20 +256,26 @@ def columns(S):
             out.append({"name": name, "kind": "column", "size": size, "level": None, "collection": "Columns", "web": web or "y",
                         "p0": [round(c["X_ft"], 3), round(c["Y_ft"], 3), round(z0, 3)], "p1": [round(c["X_ft"], 3), round(c["Y_ft"], 3), round(pc["z1_ft"], 3)],
                         "mark": c.get("mark"), "src": {"sheet": "column schedule", "id": c.get("id"), "mark": c.get("mark")}, "flags": flags})
-    return out
+    return out, skipped
 
 
 def braces(S):
     out = []
     path = os.path.join(S.sd, "skel", "braced_frames.json")
-    for b in (json.load(open(path)).get("braces", []) if os.path.exists(path) else []):
+    frames = json.load(open(path)) if os.path.exists(path) else {"braces": []}
+    if "braces" not in frames:
+        print(f"WARNING: {path} has no 'braces' key (not the fixed schema?): no frame braces modelled")
+    for b in frames.get("braces") or []:
         e = {x["end"]: x["ft"] for x in b.get("ends", [])}
         if "bot" not in e or "top" not in e:
             continue
         size = S.size(b.get("size"))
+        basis = [str(x.get("basis") or "").lower() for x in b["ends"]]          # readers may write a sentence
+        how = ("inferred" if any("infer" in t for t in basis) else "printed" if all(t.startswith("printed") for t in basis)
+               else "scaled" if any(basis) else "of unstated basis")
         out.append({"name": f"{size or 'UNSIZED'} brace {b.get('id')}", "kind": "brace", "size": size, "level": None, "collection": "Braces",
                     "p0": [e["bot"]["X"], e["bot"]["Y"], e["bot"]["Z"]], "p1": [e["top"]["X"], e["top"]["Y"], e["top"]["Z"]],
-                    "src": {"sheet": b.get("frame", ""), "id": b.get("id")}, "flags": ["work points scaled from the elevation"] + ([] if size else ["size not given"])})
+                    "src": {"sheet": b.get("frame", ""), "id": b.get("id")}, "flags": [f"work points {how} from the elevation"] + ([] if size else ["size not given"])})
     return out
 
 
@@ -299,13 +337,16 @@ def main(sd):
     S = Set(sd)
     members, not_counted, stats = plan_members(S)
     n_dup, replaced, unowned = resolve(S, members)
-    cols = columns(S)
+    cols, col_skipped = columns(S)
+    if col_skipped:
+        print(f"WARNING: {len(col_skipped)} columns or column pieces not modelled (no pieces, or no X_ft, Y_ft, z0_ft or z1_ft: "
+              "skel/columns.json not in the fixed schema?); listed in data/not_counted.json")
     extra_path = os.path.join(sd, "data", "extra_members.json")    # set-specific additions (e.g. screened framing), flagged
     extra = json.load(open(extra_path)) if os.path.exists(extra_path) else []
     members += cols + braces(S) + extra
     eo, eo_skipped = elevation_only(S, members)
     members += eo
-    not_counted += eo_skipped
+    not_counted += eo_skipped + col_skipped
     cols += [m for m in extra + eo if m["kind"] == "column"]
     seen = collections.Counter()
     for m in members:
@@ -318,7 +359,7 @@ def main(sd):
     json.dump(not_counted, open(os.path.join(sd, "data", "not_counted.json"), "w"), indent=1)
     for p, st in stats.items():
         print(f"p{p:02d}", dict(st))
-    print(f"copies resolved across sheets/views {n_dup}; rows replaced by reader-added members {len(replaced)}; "
+    print(f"copies resolved across sheets/views {n_dup}; rows replaced by reader-added members {len({r for r, _ in replaced})}; "
           f"outside their view's region {len(unowned)}; zero-length dropped {len(zero)}")
     n_dup_eo = sum("already in the model" in r["why"] for r in eo_skipped)
     print(f"elevation-only rows: {len(eo)} added, {n_dup_eo} duplicates skipped, {len(eo_skipped) - n_dup_eo} not usable")

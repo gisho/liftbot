@@ -4,7 +4,8 @@ to be free; then a walk from the column bases finds members the frame never reac
 Nearest support wins (a column within COL_TOL of the end beats a crossing member). A collinear neighbour is a
 continuation, not a support. Columns stack by position; a column that starts above the base must sit on a member.
 Columns, frame braces and elevation-only members carry true z, so on a level with planes (skel/levels.json, see
-tools/elevations.py) an end also meets them at its plane z, tried first. After that pass, z_nominal is restored first.
+tools/elevations.py) an end meets columns at its plane z first, then at nominal (within elevations.COL_WINDOW), and
+meets members on true z. z_nominal is restored first, so the topology is the same before and after that pass.
 Reads data/model_members.json. Writes data/supports.json {name: {"a": {...}, "b": {...}}} and data/hanging.json.
 usage: python3 tools/supports.py <set_dir>
 """
@@ -49,13 +50,13 @@ def parallel(a, b):
 
 def find_support(m, p, cols, beams, xy_tol=COL_TOL, b_tol=BEAM_TOL, z_tol=Z_TOL):
     best, tz = None, true_z(m, p)
-    for z in (tz, p[2]):                    # true z first: a column cut at the plane must beat the stack piece above it
-        for c in cols:
-            d = math.dist(c["p0"][:2], p[:2])
-            if d <= xy_tol and c["p0"][2] - 0.6 <= z <= c["p1"][2] + 0.6 and (best is None or d < best[0]):
-                best = (d, c, "column")
-        if best:
-            return best
+    for z in (tz, p[2]) if abs(tz - p[2]) <= elevations.COL_WINDOW else (tz,):   # true z first, then nominal
+        hit = [c for c in cols if math.dist(c["p0"][:2], p[:2]) <= xy_tol and c["p0"][2] - 0.6 <= z <= c["p1"][2] + 0.6]
+        if hit:                             # nearest stack; in it the piece z stands in, and at a splice the piece below
+            near = min(hit, key=lambda c: math.dist(c["p0"][:2], p[:2]))
+            c = min((c for c in hit if math.dist(c["p0"][:2], near["p0"][:2]) <= 0.1),
+                    key=lambda c: (c["p0"][2] >= z - elevations.COL_TOL, abs(z - c["p0"][2]), math.dist(c["p0"][:2], p[:2])))
+            return math.dist(c["p0"][:2], p[:2]), c, "column"
     cont = None
     for b in beams:
         if b is m:
@@ -64,8 +65,8 @@ def find_support(m, p, cols, beams, xy_tol=COL_TOL, b_tol=BEAM_TOL, z_tol=Z_TOL)
         same_level = m.get("level") is not None and m.get("level") == b.get("level")    # topology on nominal levels
         if not (-0.02 <= t <= 1.02 and d <= b_tol):
             continue
-        q = at(b, min(max(t, 0), 1))                     # nominal with nominal, or true with true (frame braces, posts)
-        if same_level or abs(q[2] - p[2]) <= z_tol or abs(true_z(b, q) - tz) <= z_tol:
+        q = at(b, min(max(t, 0), 1))                     # true z with true z (equal to nominal off the planes)
+        if same_level or abs(true_z(b, q) - tz) <= z_tol:
             if parallel(m, b) and m["kind"] != "brace":
                 cont = cont or (d, b, "collinear continuation")
                 continue
@@ -93,7 +94,8 @@ def why_free(m):
 def main():
     M = json.load(open(os.path.join(HERE, "data", "model_members.json")))
     PLANES.clear()
-    for pl in json.load(open(os.path.join(HERE, "skel", "levels.json"))).get("planes") or []:
+    lv = os.path.join(HERE, "skel", "levels.json")
+    for pl in (json.load(open(lv)).get("planes") or []) if os.path.exists(lv) else []:
         PLANES.setdefault(pl["level"], []).append(pl)
     for m in (m for m in M if "z_nominal" in m):        # topology on nominal levels, also after tools/elevations.py
         m["p0"][2], m["p1"][2] = m["z_nominal"]

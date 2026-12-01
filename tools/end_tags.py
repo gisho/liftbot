@@ -27,7 +27,9 @@ def load_views(sd):
     out = collections.defaultdict(list)
     for s in json.load(open(os.path.join(sd, "skel", "grids.json")))["sheets"]:
         t = (s or {}).get("transform") or {}
-        if "affine" in t:
+        if "X_ft" in t and "Y_ft" in t:                 # the fixed form tools/assemble.py reads
+            ax, ay = t["X_ft"], t["Y_ft"]
+        elif "affine" in t:
             ax, ay = t["affine"]["X_ft"], t["affine"]["Y_ft"]
         elif "ox" in t:
             ax, ay = [1 / t["kx"], 0.0, -t["ox"] / t["kx"]], [0.0, -1 / t["ky"], t["oy"] / t["ky"]]

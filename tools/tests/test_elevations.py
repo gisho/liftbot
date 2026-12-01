@@ -62,7 +62,9 @@ class Elevations(unittest.TestCase):
         M = [mem("knee", "brace", "R", (5, 48, 6.0), (5, 50, 9.0), ["knee brace: 1:1"]),       # top end at the level, 3 ft drop
              mem("girder", "beam", "R", (0, 50, 10.0), (20, 50, 10.0)),
              mem("ramp col", "column", None, (0, 50, 0), (0, 50, 10.0)),                        # top left at nominal, plane 15
-             mem("frame brace", "brace", None, (20, 40, 0), (20, 50, 10.0)),                    # work point left at nominal
+             mem("frame brace", "brace", None, (20, 40, 0), (20, 50, 10.0)),                    # work point: not listed
+             dict(mem("eo brace", "brace", None, (25, 40, 0), (25, 45, 10.0)), collection="Elevation only",
+                  src={"kind": "post"}),                                                        # sloped elevation-only post: listed
              mem("eo beam", "beam", None, (10, 30, 17.0), (20, 30, 17.0)),                      # elevation-only, on the plane
              mem("low col", "column", None, (25, 50, 0), (25, 50, 4.0))]                        # stops well below: not near
         elevations.apply(M, ramp)
@@ -70,7 +72,7 @@ class Elevations(unittest.TestCase):
         self.assertEqual(M[0]["z_nominal"], [6.0, 9.0])
         self.assertEqual((M[1]["p0"][2], M[1]["p1"][2]), (15.0, 15.0))
         tops = elevations.tops_off_plane(M, [dict(ramp[0], name="R#0")])
-        self.assertEqual([(t["member"], t["kind"], t["off_ft"]) for t in tops], [("ramp col", "column", -5.0), ("frame brace", "brace", -5.0)])
+        self.assertEqual([(t["member"], t["kind"], t["off_ft"]) for t in tops], [("ramp col", "column", -5.0), ("eo brace", "brace", -5.5)])
 
     def test_zero_end_notes(self):
         with tempfile.TemporaryDirectory() as sd:
@@ -142,6 +144,38 @@ class Elevations(unittest.TestCase):
             elevations.main(sd)
             supports.main()
             self.assertEqual(open(os.path.join(sd, "data", "supports.json")).read(), first)
+
+    def test_support_search_does_not_depend_on_list_order(self):
+        supports.PLANES.clear()
+        supports.PLANES["R"] = [{"level": "R", "area_ft": {"X": [0, 40], "Y": [-10, 10]}, "z": [22.0, 0.25, 0.0]}]
+        try:
+            le = mem("low end", "beam", "R", (0, 0, 25.0), (20, 0, 25.0))                     # plane 22 at X 0
+            c0, c1 = mem("c #0", "column", None, (0, 0, 0), (0, 0, 22.0)), mem("c #1", "column", None, (0, 0, 22.0), (0, 0, 30.0))
+            s0, s1 = mem("s #0", "column", None, (0, 0, 0), (0, 0, 21.7)), mem("s #1", "column", None, (0, 0, 21.7), (0, 0, 30.0))
+            for a, b in ((c0, c1), (c1, c0)):
+                self.assertEqual(supports.find_support(le, le["p0"], [a, b], [le])[1]["name"], "c #0")   # cut at the plane
+            for a, b in ((s0, s1), (s1, s0)):
+                self.assertEqual(supports.find_support(le, le["p0"], [a, b], [le])[1]["name"], "s #1")   # z stands in s #1
+            f0, f1 = mem("f #0", "column", None, (0, 0, 0), (0, 0, 21.98)), mem("f #1", "column", None, (0, 0, 21.98), (0, 0, 30.0))
+            for a, b in ((f0, f1), (f1, f0)):                                                   # plane fit 0.02 above the cut
+                self.assertEqual(supports.find_support(le, le["p0"], [a, b], [le])[1]["name"], "f #0")
+            post, below = mem("post", "column", None, (0.26, 0, 22.0), (0.26, 0, 30.0)), mem("below", "column", None, (-0.34, 0, 0), (-0.34, 0, 22.0))
+            for a, b in ((post, below), (below, post)):                                         # two stacks: the nearer wins
+                self.assertEqual(supports.find_support(le, le["p0"], [a, b], [le])[1]["name"], "post")
+            far = mem("far end", "beam", "R", (40, 0, 12.0), (30, 0, 12.0))                    # plane 32, 20 ft above nominal
+            self.assertIsNone(supports.find_support(far, far["p0"], [mem("col 12", "column", None, (40, 0, 0), (40, 0, 12.0))], [far]))
+            m = mem("roof end", "beam", "R", (20, 0, 25.0), (40, 0, 25.0))                     # plane 32 at X 40
+            eo = mem("eo beam", "beam", None, (40, -5, 32.0), (40, 5, 32.0))
+            l2 = mem("L2 girder", "beam", "L2", (40, -5, 25.0), (40, 5, 25.0))                  # meets only the nominal z
+            for beams in ([m, eo, l2], [m, l2, eo]):
+                self.assertEqual(supports.find_support(m, m["p1"], [], beams)[1]["name"], "eo beam")
+            l2n = mem("L2 near", "beam", "L2", (40.1, -5, 25.0), (40.1, 5, 25.0))
+            eof = mem("eo far", "beam", None, (40.3, -5, 32.0), (40.3, 5, 32.0))
+            self.assertEqual(supports.find_support(m, m["p1"], [], [m, l2n, eof])[1]["name"], "eo far")
+            l2b, rg = mem("L2 beam", "beam", "L2", (30, 0, 25.0), (40, 0, 25.0)), mem("R girder", "beam", "R", (40, -5, 25.0), (40, 5, 25.0))
+            self.assertIsNone(supports.find_support(l2b, l2b["p1"], [], [l2b, rg]))         # the girder is truly 7 ft higher
+        finally:
+            supports.PLANES.clear()
 
 
 if __name__ == "__main__":
