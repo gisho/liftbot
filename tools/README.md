@@ -13,17 +13,19 @@ Skills: `skills/reading-steel-drawing-sets`, `building-steel-frame-models`, `che
 | Regions | workflow `.claude/workflows/steel-region-readers.js` `{dir, member_strokes, groups}` | reader answers |
 | Gate | `tools/reader_gate.py <set> <result.json>` | `verify/*.json`; every id answered once |
 | Read check | `tools/check_reads.py <set>` | reader geometry against drawn strokes |
-| Assemble | `tools/assemble.py <set>` (fixed reader schema; optional `data/extra_members.json` for set-specific additions) | `data/model_members.json` |
+| Assemble | `tools/assemble.py <set>` (fixed reader schema; optional `data/extra_members.json` for set-specific additions; `elevation_only` rows of `skel/braced_frames.json` that have a size and six coordinates become members in collection "Elevation only", as a column only when plumb) | `data/model_members.json`; `data/not_counted.json` lists every row not used and why (unsized, missing coordinate, already in the model) |
 | Overlay | `tools/overlay.py <set>` | members drawn back on each plan sheet |
 | Column webs | `tools/column_webs.py <set>` (config `column_symbols`: pages, stroke) | web direction per column from the plan I symbols (assemble reads it) |
-| Supports | `tools/supports.py <set>` | support topology on nominal levels |
+| Supports | `tools/supports.py <set>` | support topology on nominal levels; on a level with `planes`, an end meets columns and frame braces at its plane z first |
+| Elevations | `tools/elevations.py <set>` (`skel/levels.json` "planes") | true z on sloped levels in `data/model_members.json` (`z_nominal` kept; re-runs start from it); `check/elevations.json`: ends in no plane, column and level-None tops off the plane, planes that moved nothing |
 | End tags | `tools/end_tags.py <set>` | force tags at member ends |
 | Connections | set `conn_plan.py`, then `tools/connections.py <set>` | plates, weights, display copy, meshes |
 | Check pieces | `tools/conn_check.py <set>` | bolts in plates, rods under base plates, weld lengths, plate overlaps by kind |
-| Callouts | `tools/callout_sweep.py <set>` | every printed size has a member; unplaced tags beside no member |
+| Callouts | `tools/callout_sweep.py <set>` (after End tags; config `plans` member_w and plan_box, `end_tags` notes_x) | `check/callout_sweep.json` per sheet: printed sizes with no member, unplaced tags beside no member, member-width strokes on no member, plan beams with no end tag; a sheet note replaces a list that would be noise (member_w not the member width there, no tags read, no member_w) |
 | Tags | `tools/tag_check.py <set> <png>` | a dozen ends with their assigned tag, to compare by eye |
 | Estimate | set `estimate.py`, then `tools/recalc39.py <xlsx skill>/scripts/recalc.py <xlsx>` | workbook, recalculated |
 | Viewer | set `viewer.py [version]` (wraps `tools/steel_viewer.py`) | viewer model (frame and connections layers) |
+| IFC | `tools/ifc_export.py <set> [out.ifc]` (after Viewer) | `out/model.ifc`: IFC4 members (copes cut), plates, bolts, anchor rods; welds counted in a property set; prints the no-body list with reasons |
 | Look | `tools/detail_png.py <set> <png> X Y Z [r] [view]` | close-up of a joint |
 
 Shared helpers: `gusset_geom.py` (gusset outlines), `geometry2d.py`, `model_export_core.py`, `layers.py`, `cutlist.py`.

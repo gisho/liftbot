@@ -18,8 +18,10 @@ Each check asks one question in a different way from how the model was built, an
 | Joint gaps | Does each connected end touch its support in plan and in level? | Residuals listed by joint class and each class explained |
 | Piece clash | Do two assumed pieces at one joint overlap (a splice and a gusset on one column)? | 0 overlaps |
 | Work points against elevations | Does each brace work point lie on a beam line the elevations draw? | Every measured end matched within tolerance |
-| Stroke coverage | Does every drawn stroke of a member class have a member on it? | 0 uncovered strokes, per level |
+| Stroke coverage | Does every drawn stroke of the sheet's member width have a member on it? (`tools/callout_sweep.py`) | 0 uncovered strokes per sheet; a sheet note saying most strokes are on no member means member_w is wrong there (or the level is not modelled), not a list to work through |
 | Callout sweep | Does every size designation printed on a plan (anywhere in a text line) have a member of that size within reach? | Only notes and legends left, each named |
+| End tags on plan beams | Does every plan beam carry a force tag at one end at least? (`tools/callout_sweep.py`) | Each untagged beam named; a sheet where no beam is tagged is a question for the end-tag reader, not a list |
+| Tops against slopes | Does each column, frame-brace and elevation-only top under a sloped plane stop on it? (`tools/elevations.py`) | `check/elevations.json` tops_off_plane: each row explained (brace work points below the beam are expected) or a question; no plane without a note |
 | Levels against elevations | Does each level rule agree with the elevations (scaled beam centreline + d/2 against the T/steel rule)? | Within scale tolerance, or a question |
 | Workbook totals | Does the recalculated workbook show 0 formula errors, and does every Summary row equal totals computed straight from the model? | 0 errors, 0 mismatches, and 0 sized members without a weight (counted with a parser other than the estimate's) |
 | One connection per end | Does every supported beam end have exactly one connection, or a recorded reason (non-scheduled shape, guard rail, unsized)? | 0 ends with two; reasons listed |
@@ -56,6 +58,11 @@ Each check asks one question in a different way from how the model was built, an
 | Element count drops with no member removed | Connection pieces replaced by another joint type; name the joints |
 | A check newly passes after an edit to the check | Predicate redefined; report it |
 | Stroke coverage fails only at short host stubs | Strokes drawn past the host's end; widen the extent, do not drop the stroke |
+| Most member-width strokes on a sheet lie on no member | member_w is a hatch or hairline width on that sheet; take the width the modelled members are drawn in (check a crop) and re-run the ledger and read check |
+| Every uncovered stroke on a sheet is skewed | The ledger offers readers only horizontal and vertical strokes; skewed and curved edge members were never read |
+| A hanger counted as grounded, or reported unreached with its beam right above it | The support graph takes a plumb hanger as a column standing on its foot (a root when the foot is low); see the hanger flag |
+| Elevation-only steel missing from the model although the region lacks it | The row was skipped as already in the model; its not-counted reason gives the overlap in ft of the row's length |
+| A sloped-roof beam end lands on the post above its column, or a frame brace or roof post reports free after a slope | The support search compared a nominal end with steel drawn at true z; compare at the plane z |
 | A reader gate passes with fewer labels than members | Unlabelled pieces; list them as questions |
 | A strip of members missing along a sheet edge | The ledger extent clipped it; stroke coverage and the callout sweep both catch it |
 | Ramp members unreached although drawn on their girders | Support search compared heights across a slope; compare level labels |

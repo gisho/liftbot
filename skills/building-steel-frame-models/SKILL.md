@@ -13,10 +13,10 @@ The model is assembled in passes, and each pass owns one concern: members on nom
 
 1. **Assemble** members from the frozen reading: beams from the plans, columns from the schedule, braces from the frame elevations, joists from the layout rules. Assert a checksum the readers supplied (pieces per floor).
 2. **Fix supports on nominal levels.** Every beam end finds a column, a crossing beam or a recorded reason for being free.
-3. **Apply true elevations** only after the topology is settled: seat-depth drops, roof slope, any level that is not a floor level.
+3. **Apply true elevations** with `tools/elevations.py`, only after the topology is settled. Each plane in `skel/levels.json` (T/steel = a + b*X + c*Y over an X/Y rectangle) moves the beam and brace ends of its level. The nominal z stays on the member as `z_nominal`, so the pass re-runs from it. Seat-depth drops and per-member T.O.S. offsets are still set-specific.
 4. **Read end forces and size connections** from them.
 5. **Add the additive layers** (miscellaneous steel, railings): drawn and scoped, never part of the support graph.
-6. **Write** the viewer model, the member and connection files, the scope file and the question list.
+6. **Write** the viewer model, the member and connection files, the scope file and the question list. Then `tools/ifc_export.py` writes the IFC4 model; its "no body" list (unsized, size not in the AISC table, zero length, column along its web direction) is fixed in the model, not in the export.
 
 ## Rules that held
 
@@ -42,6 +42,9 @@ The model is assembled in passes, and each pass owns one concern: members on nom
 - **A scope tag on every element, with the note it comes from.** "Not stated" is a valid tag and is better than a guessed supplier.
 - **Weights come from the shape table and from plate dimensions**, never from mesh volume.
 - **Snapshot the data before each merge**, and merge one source at a time with the checks re-run in between.
+- **Members drawn only on elevations are reader rows with six coordinates, not guesses.** Assemble models a row only when it has a size and both ends in X, Y and Z: as a column only when plumb, otherwise as a beam when level and a brace when sloped. Every other row goes to not counted with its reason. A same-size row that runs along a member already in the model for more than half the shorter of the two is the same steel read twice: skip it and name the member. A short lap at a continuation is not a duplicate.
+- **Columns carry no level label, so the support search reads the planes too.** Columns, frame braces and elevation-only members are drawn at true z. On a sloped level an end meets them at its plane z first, then at nominal. Comparing a nominal end with a column cut at the slope sends the end to the post above.
+- **A dropped end keeps its drop on a slope.** The member's top end goes onto the plane, and the other end keeps its offset below it (knee braces, dropped ends).
 
 ## Estimated, inferred, not given
 

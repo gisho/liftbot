@@ -3,6 +3,8 @@ to be free; then a walk from the column bases finds members the frame never reac
 
 Nearest support wins (a column within COL_TOL of the end beats a crossing member). A collinear neighbour is a
 continuation, not a support. Columns stack by position; a column that starts above the base must sit on a member.
+Columns, frame braces and elevation-only members carry true z, so on a level with planes (skel/levels.json, see
+tools/elevations.py) an end also meets them at its plane z, tried first. After that pass, z_nominal is restored first.
 Reads data/model_members.json. Writes data/supports.json {name: {"a": {...}, "b": {...}}} and data/hanging.json.
 usage: python3 tools/supports.py <set_dir>
 """
@@ -12,13 +14,22 @@ import math
 import os
 import sys
 
+import elevations
+
 HERE = None                                          # the set folder, from the command line
+PLANES = {}                                          # level: [plane] from skel/levels.json, read by main()
 COL_TOL, BEAM_TOL, Z_TOL = 0.75, 0.6, 1.0
 BRACE_TOL, BRACE_Z = 1.0, 3.0           # frame braces end at scaled work points below the beam (gusset)
 
 
-def z_on(m, t):
-    return m["p0"][2] + (m["p1"][2] - m["p0"][2]) * t
+def at(m, t):
+    return [m["p0"][i] + (m["p1"][i] - m["p0"][i]) * t for i in range(3)]
+
+
+def true_z(m, p):
+    """z of point p on member m once tools/elevations.py has run: the plane's on a planed level, else p's own."""
+    z = elevations.end_z(PLANES.get(m.get("level"), []), m, p)[1] if m["kind"] in ("beam", "brace") else None    # as elevations moves them
+    return p[2] if z is None else z
 
 
 def project(m, p):
@@ -37,20 +48,24 @@ def parallel(a, b):
 
 
 def find_support(m, p, cols, beams, xy_tol=COL_TOL, b_tol=BEAM_TOL, z_tol=Z_TOL):
-    best = None
-    for c in cols:
-        d = math.dist(c["p0"][:2], p[:2])
-        if d <= xy_tol and c["p0"][2] - 0.6 <= p[2] <= c["p1"][2] + 0.6 and (best is None or d < best[0]):
-            best = (d, c, "column")
-    if best:
-        return best
+    best, tz = None, true_z(m, p)
+    for z in (tz, p[2]):                    # true z first: a column cut at the plane must beat the stack piece above it
+        for c in cols:
+            d = math.dist(c["p0"][:2], p[:2])
+            if d <= xy_tol and c["p0"][2] - 0.6 <= z <= c["p1"][2] + 0.6 and (best is None or d < best[0]):
+                best = (d, c, "column")
+        if best:
+            return best
     cont = None
     for b in beams:
         if b is m:
             continue
         t, d = project(b, p)
         same_level = m.get("level") is not None and m.get("level") == b.get("level")    # topology on nominal levels
-        if -0.02 <= t <= 1.02 and d <= b_tol and (same_level or abs(z_on(b, min(max(t, 0), 1)) - p[2]) <= z_tol):
+        if not (-0.02 <= t <= 1.02 and d <= b_tol):
+            continue
+        q = at(b, min(max(t, 0), 1))                     # nominal with nominal, or true with true (frame braces, posts)
+        if same_level or abs(q[2] - p[2]) <= z_tol or abs(true_z(b, q) - tz) <= z_tol:
             if parallel(m, b) and m["kind"] != "brace":
                 cont = cont or (d, b, "collinear continuation")
                 continue
@@ -77,6 +92,11 @@ def why_free(m):
 
 def main():
     M = json.load(open(os.path.join(HERE, "data", "model_members.json")))
+    PLANES.clear()
+    for pl in json.load(open(os.path.join(HERE, "skel", "levels.json"))).get("planes") or []:
+        PLANES.setdefault(pl["level"], []).append(pl)
+    for m in (m for m in M if "z_nominal" in m):        # topology on nominal levels, also after tools/elevations.py
+        m["p0"][2], m["p1"][2] = m["z_nominal"]
     cols = [m for m in M if m["kind"] == "column"]
     beams = [m for m in M if m["kind"] == "beam"]
     plan_like = [m for m in M if m["kind"] in ("beam", "brace")]

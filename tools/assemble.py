@@ -7,10 +7,14 @@ Reads:
   skel/grids.json    sheets [{page, view, sheet_box_pt, transform {X_ft: [a,b,c], Y_ft: [d,e,f]}, owned_region_ft}]
   skel/levels.json   levels [{name, tos_steel_ft}], sheet_levels [{page, view, level}]
   skel/columns.json  columns [{id, mark, X_ft, Y_ft, pieces [{size, z0_ft, z1_ft}], web_along}]
-  skel/braced_frames.json  braces [{id, size, ends [{end, ft {X, Y, Z}}]}]
+  skel/braced_frames.json  braces [{id, size, ends [{end, ft {X, Y, Z}}]}],
+                     elevation_only [{id, kind girt|post|hanger|beam|brace|other, size|null, ends [{end, ft {X, Y, Z}}] x2,
+                     sheet, view, basis printed|scaled|inferred, note}] (members drawn only on elevations)
   data/frozen_pNN.csv, data/frozen_unlabeled_pNN.json, verify/pNN_*.json (gated reader answers)
 Optional data/extra_members.json (same member schema) is appended: set-specific additions such as framing the readers
-removed as screened. Writes data/model_members.json and data/not_counted.json. Frame: X along numbered grids, Y along lettered, Z up, feet.
+removed as screened. Writes data/model_members.json and data/not_counted.json (with every elevation_only row not used
+and why: unsized, an end without X, Y or Z, or a same-size member already on its line). Frame: X along numbered grids,
+Y along lettered, Z up, feet.
 usage: python3 tools/assemble.py <set_dir>
 """
 import collections
@@ -237,6 +241,60 @@ def braces(S):
     return out
 
 
+EO_KIND = {"girt": "beam", "beam": "beam", "brace": "brace"}
+
+
+def overlap_ft(a0, a1, b0, b1, tol):
+    """Length (ft) over which segments a and b run together: both ends of the shorter within tol of the longer's line."""
+    if math.dist(a0, a1) < math.dist(b0, b1):
+        a0, a1, b0, b1 = b0, b1, a0, a1
+    L = math.dist(a0, a1)
+    u = [(q - p) / L for p, q in zip(a0, a1)]
+    t = [sum((q[i] - a0[i]) * u[i] for i in range(3)) for q in (b0, b1)]
+    off = max(math.dist(q, [a0[i] + s * u[i] for i in range(3)]) for q, s in zip((b0, b1), t))
+    return max(0.0, min(max(t), L) - max(min(t), 0.0)) if off <= tol else 0.0
+
+
+def elevation_only(S, members, tol=0.5):
+    """Members drawn only on elevations: a row with a size and two ends in X, Y and Z becomes a member, unless a member
+    of the same size already has both ends within tol ft or runs along its line for more than half the shorter of the two
+    (a longer or split reading of the same steel: skipped, not counted twice; a short lap at a continuation is not).
+    A row is a column only when plumb; another post, hanger or other row is a beam when level and a brace when sloped.
+    Returns (members, not_counted rows with the reason)."""
+    path = os.path.join(S.sd, "skel", "braced_frames.json")
+    rows = (json.load(open(path)).get("elevation_only") or []) if os.path.exists(path) else []
+    out, skipped = [], []
+    for r in rows:
+        size, ends, note = S.size(r.get("size")), r.get("ends") or [], str(r.get("note") or r.get("what") or "")
+        why = ([] if size else ["size not given"]) + ([] if len(ends) == 2 else [f"{len(ends)} ends, needs 2"])
+        why += [f"end {e.get('end')} has no {a}" for e in ends for a in "XYZ" if not isinstance((e.get("ft") or {}).get(a), (int, float))]
+        if not why:
+            p0, p1 = sorted(([e["ft"][a] for a in "XYZ"] for e in ends), key=lambda p: p[2])   # low end first, as columns and braces
+            L = math.dist(p0, p1)
+            same = lambda m: S.size(m["size"]) == size and (
+                min(max(math.dist(p0, m["p0"]), math.dist(p1, m["p1"])), max(math.dist(p0, m["p1"]), math.dist(p1, m["p0"]))) <= tol
+                or overlap_ft(p0, p1, m["p0"], m["p1"], tol) > max(tol, min(L, math.dist(m["p0"], m["p1"])) / 2))
+            dups = [] if L < 0.1 else [m for m in members + out if same(m)]
+            run = min(L, sum(overlap_ft(p0, p1, m["p0"], m["p1"], tol) for m in dups))
+            why = (["zero length"] if L < 0.1 else
+                   [f"already in the model as {', '.join(m['name'] for m in dups)} ({run:.1f} of {L:.1f} ft)"] if dups else [])
+        if why:
+            skipped.append({"page": None, "sheet": r.get("sheet"), "id": r.get("id"), "size": size, "why": "elevation only: " + "; ".join(why),
+                            "note": note[:200]})
+            continue
+        kind = "column" if math.dist(p0[:2], p1[:2]) < 0.1 else EO_KIND.get(r.get("kind")) or ("beam" if abs(p1[2] - p0[2]) < 0.1 else "brace")
+        where = " ".join(str(v) for v in (r.get("sheet"), r.get("view")) if v)
+        out.append({"name": f"{size} {r.get('kind') or 'other'} {r.get('id')}", "kind": kind, "size": size, "level": None,
+                    "collection": "Elevation only", "p0": [round(v, 3) for v in p0], "p1": [round(v, 3) for v in p1],
+                    "src": dict({k: r.get(k) for k in ("sheet", "view", "id", "kind", "basis")}, note=note),   # supports.py reads note as text
+                    "flags": [f"drawn only on elevation {where}: ends {r.get('basis')}"]
+                    + (["web direction not read: shown along Y"] if kind == "column" else [])
+                    # no "base" in this text: tools/supports.py roots a column whose flags say base
+                    + (["hanger: hangs from the member above, but tools/supports.py takes it as a column standing on its foot: "
+                        "check its support"] if kind == "column" and r.get("kind") == "hanger" else [])})
+    return out, skipped
+
+
 def main(sd):
     S = Set(sd)
     members, not_counted, stats = plan_members(S)
@@ -245,7 +303,10 @@ def main(sd):
     extra_path = os.path.join(sd, "data", "extra_members.json")    # set-specific additions (e.g. screened framing), flagged
     extra = json.load(open(extra_path)) if os.path.exists(extra_path) else []
     members += cols + braces(S) + extra
-    cols += [m for m in extra if m["kind"] == "column"]
+    eo, eo_skipped = elevation_only(S, members)
+    members += eo
+    not_counted += eo_skipped
+    cols += [m for m in extra + eo if m["kind"] == "column"]
     seen = collections.Counter()
     for m in members:
         seen[m["name"]] += 1
@@ -259,6 +320,8 @@ def main(sd):
         print(f"p{p:02d}", dict(st))
     print(f"copies resolved across sheets/views {n_dup}; rows replaced by reader-added members {len(replaced)}; "
           f"outside their view's region {len(unowned)}; zero-length dropped {len(zero)}")
+    n_dup_eo = sum("already in the model" in r["why"] for r in eo_skipped)
+    print(f"elevation-only rows: {len(eo)} added, {n_dup_eo} duplicates skipped, {len(eo_skipped) - n_dup_eo} not usable")
     cxy = [c["p0"][:2] for c in cols]
     d = [min((math.dist(q[:2], xy) for xy in cxy), default=9) for m in members if m.get("page") for q in (m["p0"], m["p1"])]
     near = [x for x in d if x < 1.0]
@@ -268,6 +331,9 @@ def main(sd):
 
 
 if __name__ == "__main__":
+    assert abs(overlap_ft([0, 0, 0], [30, 0, 0], [0, 0.2, 0], [40, 0, 0], 0.5) - 30) < 0.01   # longer reading of the same line
+    assert overlap_ft([0, 0, 0], [25, 0, 0], [25, 0, 0], [50, 0, 0], 0.5) == 0.0      # continues end to end
+    assert overlap_ft([0, 0, 0], [25, 0, 0], [0, 0, 2], [25, 0, 2], 0.5) == 0.0       # same plan line, another level
     assert ft_in("-", "1", "6") == -1.5 and abs(ft_in("+", "0", "4 1/2") - 0.375) < 1e-9
     assert TOS_TAG.search('W12x19 [-1\'-6"]').groups() == ("-", "1", "6")
     main(os.path.abspath(sys.argv[1]))
