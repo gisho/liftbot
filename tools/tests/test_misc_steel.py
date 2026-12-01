@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -431,6 +432,103 @@ class Core(unittest.TestCase):
             for f in ("a", "b"):
                 json.dump({"reader": "edges", "items": []}, open(os.path.join(d, "misc", f"{f}.json"), "w"))
             self.assertEqual(M.load(d, {"L1"})[1], ["b.json: reader name 'edges' used by another file"])
+
+
+# Invented elevation of a skewed facade Q (Y = 0.5 X - 40, written X = 2 Y + 80) seen at 6 pt/ft with sheet x running
+# against the line; grid P (Y = 0) is on the building side, so out is (1, -2) / sqrt(5).
+R5 = 5 ** 0.5
+GRIDS = {"grid_x": [{"label": "1", "ft": 0.0}, {"label": "2", "ft": 30.0}, {"label": "3", "ft": 60.0}],
+         "grid_y": [{"label": "P", "ft": 0.0}, {"label": "Q", "line": {"X_ft": [2.0, 80.0]}}]}
+STATION = {"1": -200 / R5, "2": -125 / R5, "3": -50 / R5}                       # along Q from (80, 0)
+EV = {"view": "E1", "facade": "Q", "inside": "P", "pt_per_ft": 6.0, "offset": "OFF",
+      "grid_marks": [{"label": g, "x_pt": 600 - 6 * (s - STATION["1"])} for g, s in STATION.items()],
+      "datums": [{"name": "T", "y_pt": 100.0, "z_ft": 30.0}, {"name": "B", "y_pt": 160.0, "z_ft": 20.0}]}
+
+
+class Elevations(unittest.TestCase):
+    def lines(self, d):
+        json.dump(dict(GRIDS, sheets=[]), open(os.path.join(d, "skel", "grids.json"), "w"))
+        return M.grid_lines(d)
+
+    def test_skewed_facade_station_height_and_offset(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "skel"))
+            fn, pr = M.elev_map(EV, self.lines(d), {"OFF": {"value": 0.75}})
+            self.assertEqual(pr, [])
+            got = fn(EV["grid_marks"][1]["x_pt"], 130.0)                       # grid 2 crosses Q at (30, -25); z 25
+            for c, want in zip(got, (30 + 0.75 / R5, -25 - 1.5 / R5, 25.0)):
+                self.assertAlmostEqual(c, want, places=6)
+
+    def test_marks_and_datums_off_their_fit_and_unknown_grids(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "skel"))
+            L = self.lines(d)
+            ev = json.loads(json.dumps(EV))
+            ev["grid_marks"][2]["x_pt"] += 1.8                                   # 0.3 ft: the fit leaves 0.2 ft on it
+            ev["datums"][1]["z_ft"] = 19.5
+            pr = M.elev_map(ev, L, {"OFF": {"value": 0.75}})[1]
+            self.assertEqual([re.sub(r"[+-]\d+\.\d+", "#", p) for p in pr], ["elevation E1: grid 3 mark # ft off the station fit",
+                             "elevation E1: datum T # ft off the height fit", "elevation E1: datum B # ft off the height fit"])
+            self.assertEqual(M.elev_map(dict(EV, inside="Z"), L, {"OFF": {"value": 0.75}})[1], ["elevation E1: grid Z not in skel/grids.json"])
+            self.assertIn("offset 'OFF' is not a number", M.elev_map(EV, L, {})[1][0])
+            one = dict(EV, grid_marks=[EV["grid_marks"][0]] * 2)
+            self.assertEqual(M.elev_map(one, L, {"OFF": {"value": 0.75}})[1], ["elevation E1: the grid marks sit at one station, so the sheet direction is unknown"])
+
+    def test_sheet_x_along_the_line(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "skel"))
+            ev = dict(EV, grid_marks=[{"label": g, "x_pt": 6 * (s - STATION["1"])} for g, s in STATION.items()])
+            fn, pr = M.elev_map(ev, self.lines(d), {"OFF": {"value": 0.75}})
+            self.assertEqual(pr, [])
+            for c, want in zip(fn(ev["grid_marks"][2]["x_pt"], 100.0), (60 + 0.75 / R5, -10 - 1.5 / R5, 30.0)):
+                self.assertAlmostEqual(c, want, places=6)
+
+    def test_inside_grid_on_one_side_at_every_mark_in_any_order(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "skel"))
+            L = dict(self.lines(d), **{"4": ((100.0, 0.0), (0.0, 1.0))})          # P meets Q at X 80, between grids 3 and 4
+            s4 = 50 / R5                                                           # grid 4 crosses Q at (100, 10)
+            marks = EV["grid_marks"] + [{"label": "4", "x_pt": 600 - 6 * (s4 - STATION["1"])}]
+            for ms in (marks, marks[::-1]):
+                self.assertEqual(M.elev_map(dict(EV, grid_marks=ms), L, {"OFF": {"value": 0.75}})[1],
+                                 ["elevation E1: inside grid P is not on one side of the facade at every marked grid"])
+            for a, b in zip(M.elev_map(dict(EV, grid_marks=EV["grid_marks"][::-1]), L, {"OFF": {"value": 0.75}})[0](300, 100),
+                            M.elev_map(EV, L, {"OFF": {"value": 0.75}})[0](300, 100)):    # P beyond the marks: order-free
+                self.assertAlmostEqual(a, b, places=6)
+
+    def test_one_member_per_item_whatever_its_levels(self):
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {})
+            self.lines(d)
+            json.dump(dict(GRIDS, sheets=[{"page": 1, "view": None, "transform": {"X_ft": AX, "Y_ft": AY}, "owned_region_ft": OPEN}]),
+                      open(os.path.join(d, "skel", "grids.json"), "w"))
+            x2, x3 = EV["grid_marks"][1]["x_pt"], EV["grid_marks"][2]["x_pt"]
+            json.dump({"reader": "e", "elevations": [EV], "assumed": [{"name": "OFF", "value": 0.75, "unit": "ft", "basis": "test"}],
+                       "items": [dict(CORE, id="E1", category="girt", part="girt", space="elev_pt", view="E1",
+                                      pts=[[x2, 130.0], [x3, 130.0]], levels=["L1", "L2"]),
+                                 dict(CORE, id="E2", category="girt", part="clip", shape="none", space="elev_pt", count=4)]},
+                      open(os.path.join(d, "misc", "e.json"), "w"))
+            out = run(d)
+            (m,) = out["members"]
+            self.assertEqual((m["name"], m["level"], m["p0"][2], m["p1"][2]), ("E1", None, 25.0, 25.0))
+            self.assertAlmostEqual(m["length_ft"], 30 * R5 / 2, places=2)
+            self.assertIn("assumed OFF = 0.75 (reader e)", m["flags"])
+            self.assertEqual(out["questions"]["bins"]["quantities"], 1)                    # E2: a count-only row needs no view
+
+    def test_gate_elevation_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "misc"))
+            json.dump({"reader": "e", "elevations": [dict(EV, pt_per_ft=None), dict(EV, view="E2", grid_marks=EV["grid_marks"][:1]),
+                                                     dict(EV, view="E2", inside="", datums=[])],
+                       "items": [dict(CORE, id="E1", space="elev_pt", view="E9", pts=[[0, 0], [1, 1]], dz_ft=0.5)]},
+                      open(os.path.join(d, "misc", "e.json"), "w"))
+            self.assertEqual(M.load(d, {"L1"})[1], ["e.json elevation E1: pt_per_ft (the printed scale) must be a number > 0",
+                                                    "e.json elevation E2: view listed twice",
+                                                    "e.json elevation E2: grid_marks needs 2+ {label, x_pt}",
+                                                    "e.json elevation E2: missing inside", "e.json elevation E2: view listed twice",
+                                                    "e.json elevation E2: datums needs 1+ {y_pt, z_ft} (z_ft the printed height)",
+                                                    "e.json item E1: elev_pt view 'E9' not in the reader's elevations",
+                                                    "e.json item E1: elev_pt takes Z from its view's datums, not dz_ft"])
 
 
 if __name__ == "__main__":

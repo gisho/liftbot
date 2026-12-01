@@ -1,23 +1,31 @@
 """Misc steel from the fixed misc reader schema (misc/<label>.json), so a set needs no per-set misc code.
 Built: grating (area re-measured from the plan hatch the reader cites, weight from the printed bar sizes) and the core:
-line, polyline, point and none items. Stair, rail, ladder and deck rows, outlines and elev_pt rows wait for their own
-steps and are listed in not_built.
+line, polyline, point and none items, in plan, frame ft or on an elevation. Stair, rail, ladder and deck rows and outlines
+wait for their own steps and are listed in not_built.
 
 Reads:
   config.json         pdf (hatch items only); optional misc_assumed {name: value} (the user's decision; overrides the
                       reader's assumed value)
-  skel/grids.json     sheets [{page, view, sheet_box_pt, transform {X_ft, Y_ft}, owned_region_ft (null owns nothing)}]
+  skel/grids.json     sheets [{page, view, sheet_box_pt, transform {X_ft, Y_ft}, owned_region_ft (null owns nothing)}];
+                      grid_x / grid_y [{label, ft} or skewed {label, line {X_ft: [a, c]}} (X = a*Y + c)] for elevations
   skel/levels.json    levels [{name, tos_steel_ft}]
-  misc/*.json         reader files: {reader, claims, assumed, items, not_present, questions}; items in the fixed schema
-                      (count missing or null = 1; count applies per level); a hatch id is measured for one item only
+  misc/*.json         reader files: {reader, claims, elevations, assumed, items, not_present, questions}; items in the
+                      fixed schema (count missing or null = 1; count applies per level); a hatch id is measured for one
+                      item only; elevations [{view, page, facade (grid label), inside (a grid on the building side at
+                      every marked grid: on a skewed facade the next grid in may cross it), pt_per_ft (printed scale),
+                      offset (ft out of the facade line, or an assumed name), grid_marks [{label, x_pt}] (2+ stations),
+                      datums [{name, y_pt, z_ft printed}]}]; an elev_pt row takes no dz_ft, and a piece seen end-on is
+                      not a line (zero length stops the run)
   misc/prelist.json   optional: [{id, ...}]; when present every id must be claimed exactly once, a claim names an item
                       that exists (or null), an item's hatch ids are claimed by it, and every category must have rows or
                       a not_present row
   data/model_members.json  the frame, read only: a piece of the same size lying on a frame member is in_model
   Shapes.csv          sections and lb/ft (build3d), only when core items exist
 Points: plan_pt [x, y] page pt through the page's sheet transform (the item's view, else the view whose sheet box holds
-the first point); ft [X, Y, Z] as given, or [X, Y] with Z from the level. Z from a level = its T/steel + dz_ft (one value
-or one per point); a level with null T/steel, or no level, is "level not given". An ft row with Z stands on one level.
+the first point); ft [X, Y, Z] as given, or [X, Y] with Z from the level; elev_pt [x, y] sheet pt of the item's view in
+its reader's elevations (elev_map: one piece, Z from the datums, levels only group it). Z from a level = its T/steel +
+dz_ft (one value or one per point); a level with null T/steel, or no level, is "level not given". An ft row with Z stands
+on one level.
 Bins (each core item in one; asserted items = bins + duplicates + not_built; grating counts as quantities):
   duplicates  every piece has the same category, size and line (ends within NEAR_FT; Z, else the level) as a piece of
               another reader; a piece of a multi-level item that does is dropped and flagged. Readers that disagree on
@@ -82,6 +90,7 @@ NEAR_FT = 1.0            # one line: a duplicate across readers, or a piece alre
 PARALLEL_DEG = 10.0      # a piece square across a frame member is not that member
 RESOLVED = ("girth_in", "t_in", "w_in", "len_in", "bar", "cross_bar")     # dims the builder reads; their names must be declared
 NPTS = {"line": (2, 2), "polyline": (2, 10 ** 6), "point": (1, 1), "outline": (3, 10 ** 6)}
+ELEV_TOL = 0.15          # ft: an elevation's grid mark or datum off its fit
 # ponytail: Bolts & Studs is routed by the part's words; a dims key (dia_len, grade) is firmer once a reader gives studs.
 STUDS = re.compile(r"(?i)\bstuds?\b|\bDBA\b|\banchor (rod|bolt)s?\b")
 
@@ -101,6 +110,20 @@ def load(sd, level_names):
         readers.append(r)
         problems += [f"{os.path.basename(f)} assumed {a}: needs name and value" for a in r.get("assumed", [])
                      if a.get("name") in (None, "") or a.get("value") is None]
+        isnum = lambda c: isinstance(c, (int, float)) and not isinstance(c, bool)
+        views = collections.Counter(str(ev.get("view")) for ev in r.get("elevations", []))
+        for ev in r.get("elevations", []):
+            where = f"{os.path.basename(f)} elevation {ev.get('view')}"
+            problems += [f"{where}: missing {k}" for k in ("view", "facade", "inside", "offset") if ev.get(k) in (None, "")]
+            if views[str(ev.get("view"))] > 1:
+                problems.append(f"{where}: view listed twice")
+            if not isnum(ev.get("pt_per_ft")) or ev["pt_per_ft"] <= 0:
+                problems.append(f"{where}: pt_per_ft (the printed scale) must be a number > 0")
+            if len(ev.get("grid_marks") or []) < 2 or not all(m.get("label") not in (None, "") and isnum(m.get("x_pt"))
+                                                              for m in ev["grid_marks"]):
+                problems.append(f"{where}: grid_marks needs 2+ {{label, x_pt}}")
+            if not ev.get("datums") or not all(isnum(d.get("y_pt")) and isnum(d.get("z_ft")) for d in ev["datums"]):
+                problems.append(f"{where}: datums needs 1+ {{y_pt, z_ft}} (z_ft the printed height)")
         for it in r.get("items", []):
             where = f"{os.path.basename(f)} item {it.get('id')}"
             problems += [f"{where}: missing {k}" for k in REQUIRED if it.get(k) in (None, "")]
@@ -141,13 +164,14 @@ def load(sd, level_names):
                     problems.append(f"{where}: pts needs {lo}{'+' if hi > lo else ''} points of 2 numbers (ft: 2 or 3)")
                 if sp == "plan_pt" and type(it.get("page")) is not int:
                     problems.append(f"{where}: plan_pt needs page as a whole number")
-                if sp == "elev_pt" and not it.get("view"):
-                    problems.append(f"{where}: elev_pt needs view")
+                if sp == "elev_pt" and str(it.get("view")) not in views:
+                    problems.append(f"{where}: elev_pt view {it.get('view')!r} not in the reader's elevations")
+                if sp == "elev_pt" and dz is not None:
+                    problems.append(f"{where}: elev_pt takes Z from its view's datums, not dz_ft")
                 if sp == "ft" and len(it.get("levels") or []) > 1 and any(len(p) == 3 for p in pts if isinstance(p, list)):
                     problems.append(f"{where}: ft points with Z stand on one level, not {len(it['levels'])}")
                 if isinstance(dz, list) and len(dz) != len(pts):
                     problems.append(f"{where}: dz_ft needs one value per point")
-                isnum = lambda c: isinstance(c, (int, float)) and not isinstance(c, bool)
                 if dz is not None and not all(map(isnum, dz if isinstance(dz, list) else [dz])) or \
                         not all(isnum(p[2]) for p in pts if isinstance(p, list) and len(p) == 3):
                     problems.append(f"{where}: dz_ft and a third coordinate must be numbers")
@@ -180,9 +204,12 @@ def prelist_gates(sd, readers):
 
 def dim(it, k, K, flags):
     """dims[k], an assumed constant's name replaced by its value; the item becomes one of its users and is flagged."""
-    val = (it.get("dims") or {}).get(k)
+    return assumed(it["id"], (it.get("dims") or {}).get(k), K, flags)
+
+
+def assumed(iid, val, K, flags):
     if isinstance(val, str) and val in K:
-        K[val]["users"].append(it["id"])
+        K[val]["users"].append(iid)
         flags.append(f"assumed {val} = {K[val]['value']} ({K[val]['source']})")
         val = K[val]["value"]
     return val
@@ -199,6 +226,83 @@ def constants(readers, conf):
     for k, v in (conf.get("misc_assumed") or {}).items():
         out[k] = dict(out.get(k, {"name": k}), value=v, source="config misc_assumed", users=[])
     return out, problems
+
+
+# ---------- elevations ----------
+
+def grid_lines(sd):
+    """{label: (point, unit direction)} in frame ft from skel/grids.json grid_x and grid_y rows: {label, ft}, or a skewed
+    {label, line {X_ft: [a, c]}} (X = a*Y + c)."""
+    path = os.path.join(sd, "skel", "grids.json")
+    g = json.load(open(path)) if os.path.exists(path) else {}
+    out = {}
+    for k in ("grid_x", "grid_y"):
+        for q in g.get(k) or []:
+            ln = (q.get("line") or {}).get("X_ft")
+            if ln:
+                n = math.hypot(ln[0], 1)
+                out[str(q["label"])] = ((ln[1], 0.0), (ln[0] / n, 1 / n))
+            elif isinstance(q.get("ft"), (int, float)):
+                out[str(q["label"])] = ((q["ft"], 0.0), (0.0, 1.0)) if k == "grid_x" else ((0.0, q["ft"]), (1.0, 0.0))
+    return out
+
+
+def cross(l, m):
+    """Where lines l and m (point, unit direction) cross; None when parallel."""
+    (p, u), (q, v) = l, m
+    det = u[0] * v[1] - u[1] * v[0]
+    if abs(det) < 1e-9:
+        return None
+    t = ((q[0] - p[0]) * v[1] - (q[1] - p[1]) * v[0]) / det
+    return p[0] + t * u[0], p[1] + t * u[1]
+
+
+def elev_map(ev, lines, K):
+    """(fn (x_pt, y_pt) -> [X, Y, Z], problems) for one reader elevations[] entry. Station along the facade grid line:
+    each marked grid crosses it in plan (skewed lines too) and sheet x runs at pt_per_ft, its sign from the marks; Z from
+    the printed datum heights. Every mark and datum must sit within ELEV_TOL ft of the fit. The point moves out of the
+    facade line by offset (ft, or an assumed constant's name), away from the inside grid, which must lie on one side of
+    the facade at every marked grid (else the mark order would pick the side)."""
+    where, ppf, problems = f"elevation {ev['view']}", ev["pt_per_ft"], []
+    F, I = lines.get(str(ev["facade"])), lines.get(str(ev["inside"]))
+    if F is None or I is None:
+        return None, [f"{where}: grid {ev['facade'] if F is None else ev['inside']} not in skel/grids.json"]
+    marks = []
+    for m in ev["grid_marks"]:
+        G = lines.get(str(m["label"]))
+        P = G and cross(F, G)
+        if P is None:
+            problems.append(f"{where}: grid {m['label']} {'not in skel/grids.json' if G is None else 'parallel to the facade'}")
+        else:
+            marks.append((m["x_pt"], P, G))
+    off = ev["offset"] if not isinstance(ev["offset"], str) else (K.get(ev["offset"]) or {}).get("value")
+    if not isinstance(off, (int, float)) or isinstance(off, bool):
+        problems.append(f"{where}: offset {ev['offset']!r} is not a number or a declared assumed constant")
+    if problems or len(marks) < 2:
+        return None, problems or [f"{where}: needs 2 marked grids that cross the facade"]
+    (o, u) = F
+    st = [((P[0] - o[0]) * u[0] + (P[1] - o[1]) * u[1], x) for x, P, _ in marks]
+    if max(s for s, _ in st) - min(s for s, _ in st) <= ELEV_TOL:
+        return None, [f"{where}: the grid marks sit at one station, so the sheet direction is unknown"]
+    xm, sm = sum(x for _, x in st) / len(st), sum(s for s, _ in st) / len(st)
+    sign = math.copysign(1.0, sum((x - xm) * (s - sm) for s, x in st))      # sheet x may run against the facade line
+    a = sm - sign * xm / ppf
+    problems += [f"{where}: grid {m['label']} mark {a + sign * x / ppf - s:+.2f} ft off the station fit"
+                 for m, (s, x) in zip(ev["grid_marks"], st) if abs(a + sign * x / ppf - s) > ELEV_TOL]
+    zc = sum(d["z_ft"] + d["y_pt"] / ppf for d in ev["datums"]) / len(ev["datums"])
+    problems += [f"{where}: datum {d.get('name', d['z_ft'])} {zc - d['y_pt'] / ppf - d['z_ft']:+.2f} ft off the height fit"
+                 for d in ev["datums"] if abs(zc - d["y_pt"] / ppf - d["z_ft"]) > ELEV_TOL]
+    n = (-u[1], u[0])
+    # the building side at every marked grid: an inside grid that meets the facade within the marks has no one side
+    sides = [q and (q[0] - P[0]) * n[0] + (q[1] - P[1]) * n[1] for _, P, G in marks for q in [cross(I, G)]]
+    if not all(s and abs(s) >= 0.01 for s in sides) or min(sides) < 0 < max(sides):
+        problems.append(f"{where}: inside grid {ev['inside']} is not on one side of the facade at every marked grid")
+    n = (-n[0], -n[1]) if (sides[0] or 0) > 0 else n
+
+    def fn(x, y):
+        s = a + sign * x / ppf
+        return [o[0] + u[0] * s + n[0] * off, o[1] + u[1] * s + n[1] * off, zc - y / ppf]
+    return fn, problems
 
 
 # ---------- hatch ----------
@@ -493,6 +597,8 @@ def pieces(S, it):
     page or view has no transform."""
     pts, dz = it["pts"], it.get("dz_ft")
     dz = [0.0] * len(pts) if dz is None else dz if isinstance(dz, list) else [dz] * len(pts)
+    if it["space"] == "elev_pt":                 # one piece, Z from the view's datums; its levels only group it
+        return [(None, [S.elev[(it["reader"], str(it["view"]))][0](*p) for p in pts])]
     if it["space"] == "plan_pt":
         vs = S.views.get(it["page"]) or []
         if not vs:
@@ -614,6 +720,8 @@ def build(S, items, K, frame, shapes, plf, consumes):
         except ValueError as e:
             out["problems"].append(f"item {it['id']}: {e}")
             continue
+        if ps and it.get("space") == "elev_pt":
+            assumed(it["id"], S.elev[(it["reader"], str(it["view"]))][1], K, flags)
         count, key = it.get("count") or 1, build3d.norm(size or "")
         if it["shape"] in ("line", "polyline") and any(plen(pts[i:i + 2]) < 0.01 for _, pts in ps for i in range(len(pts) - 1)):
             out["problems"].append(f"item {it['id']}: a segment of zero length (a point item is shape point)")
@@ -683,7 +791,7 @@ def build(S, items, K, frame, shapes, plf, consumes):
             out["not_given"].append({"id": it["id"], "missing": miss, "source": it.get("source")})
         for lv, pts in drawn:
             for k, (p, q) in enumerate(zip(pts, pts[1:])):
-                name = it["id"] + (f" {lv}" if len(it.get("levels") or []) > 1 else "") + (f" #{k}" if len(pts) > 2 else "")
+                name = it["id"] + (f" {lv}" if lv and len(it.get("levels") or []) > 1 else "") + (f" #{k}" if len(pts) > 2 else "")
                 L = math.dist(p, q)
                 m = {"name": name, "kind": "column" if abs(q[2] - p[2]) > math.dist(p[:2], q[:2]) else "beam", "size": size,
                      "p0": [round(c, 3) for c in p], "p1": [round(c, 3) for c in q], "level": lv, "collection": f"Misc/{it['category']}",
@@ -720,6 +828,12 @@ def main(sd):
     items = [dict(it, reader=r["reader"]) for r in readers for it in r.get("items", [])]
     problems += [f"item {it['id']}: dims {k} {v!r} names no assumed constant" for it in items for k, v in (it.get("dims") or {}).items()
                  if k in RESOLVED and isinstance(v, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", v) and v not in K]
+    S.elev, lines = {}, grid_lines(sd) if any(r.get("elevations") for r in readers) else {}
+    for r in readers if not problems else []:
+        for ev in r.get("elevations", []):
+            fn, pr = elev_map(ev, lines, K)
+            S.elev[(r["reader"], str(ev["view"]))] = (fn, ev["offset"])
+            problems += [f"{r['reader']}: {p}" for p in pr]
     consumes = collections.defaultdict(list)
     for r in readers:
         for c in r.get("claims", []):
@@ -731,8 +845,7 @@ def main(sd):
         pdf = fitz.open(S.conf["pdf"])                   # only hatch items need the PDF
         return hatch_families(pdf[page - 1]) if 1 <= page <= len(pdf) else []
     grat = [it for it in items if it.get("category") == "grating" and it.get("shape") == "hatch"]
-    later = [it for it in items if it not in grat and (it.get("category") in NOT_BUILT or it.get("shape") in ("outline", "hatch")
-                                                         or it.get("space") == "elev_pt")]
+    later = [it for it in items if it not in grat and (it.get("category") in NOT_BUILT or it.get("shape") in ("outline", "hatch"))]
     core = [it for it in items if it not in grat and it not in later]
     est, meshes, rfi, res = [], [], [], None
     if not problems:
