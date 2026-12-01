@@ -1,0 +1,811 @@
+"""Misc steel from the fixed misc reader schema (misc/<label>.json), so a set needs no per-set misc code.
+Built: grating (area re-measured from the plan hatch the reader cites, weight from the printed bar sizes) and the core:
+line, polyline, point and none items. Stair, rail, ladder and deck rows, outlines and elev_pt rows wait for their own
+steps and are listed in not_built.
+
+Reads:
+  config.json         pdf (hatch items only); optional misc_assumed {name: value} (the user's decision; overrides the
+                      reader's assumed value)
+  skel/grids.json     sheets [{page, view, sheet_box_pt, transform {X_ft, Y_ft}, owned_region_ft (null owns nothing)}]
+  skel/levels.json    levels [{name, tos_steel_ft}]
+  misc/*.json         reader files: {reader, claims, assumed, items, not_present, questions}; items in the fixed schema
+                      (count missing or null = 1; count applies per level); a hatch id is measured for one item only
+  misc/prelist.json   optional: [{id, ...}]; when present every id must be claimed exactly once, a claim names an item
+                      that exists (or null), an item's hatch ids are claimed by it, and every category must have rows or
+                      a not_present row
+  data/model_members.json  the frame, read only: a piece of the same size lying on a frame member is in_model
+  Shapes.csv          sections and lb/ft (build3d), only when core items exist
+Points: plan_pt [x, y] page pt through the page's sheet transform (the item's view, else the view whose sheet box holds
+the first point); ft [X, Y, Z] as given, or [X, Y] with Z from the level. Z from a level = its T/steel + dz_ft (one value
+or one per point); a level with null T/steel, or no level, is "level not given". An ft row with Z stands on one level.
+Bins (each core item in one; asserted items = bins + duplicates + not_built; grating counts as quantities):
+  duplicates  every piece has the same category, size and line (ends within NEAR_FT; Z, else the level) as a piece of
+              another reader; a piece of a multi-level item that does is dropped and flagged. Readers that disagree on
+              supply, design or count are a problem ('not stated' on the repeating row loses nothing)
+  quantities  by others, point, none, or count > 1 (a count > 1 line on a same-size frame member: that one is not added)
+  rfi         size not given or not weighable, or level not given
+  in_model    every piece lies on a same-size frame member (parallel within PARALLEL_DEG, ends within
+              NEAR_FT of its line and inside its span); a piece of a multi-level item that does is dropped
+              and flagged, the rest are members
+  members     the rest: drawn, weighed
+Writes (never a frame file):
+  data/misc_estimate.json   guide-tab rows {tab, id, category, size, unit, qty, length_ft, description, source, flag,
+                            estimated, basis, consumes, supply, design} + Grating: type, lb_sf, sf, total_lb, areas
+                            [{hatch_id, page, view, sf_rows, sf_cols}] (a view whose owned region is null or elsewhere adds
+                            0); Manual Entry: lb_ft, total_lb; Plate: t_in, w_in, len_in, total_lb; Bent Plate: t_in, w_in
+                            (girth), len_in, lbs_each, total_lbs; Bolts & Studs: dia_len, grade; Note Only: supply "by
+                            others" (quantity kept, not priced, not drawn) and one not_present row per category with no items
+  data/misc_meshes.json     viewer records {name, collection, kind, layer "misc", verts (m), faces}
+  data/misc_members.json    member rows {name, kind, size, p0, p1, level, collection "Misc/<category>", category, part,
+                            supply, design, basis, src, flags, length_ft, weight_lb, plate {t_in, w_in} or null}
+  data/misc_questions.json  {not_given, rfi, assumed [{name, value, source, users}], questions, not_built [{id, category}],
+                            in_model [{id, model_member}], duplicates [{id, same_as}], bins {name: count}}
+Hatch families: hatch_families(page) groups stroked lines by (width, colour) and keeps the classes with a regular pitch
+in their axis-aligned lines; ids H<page>-<n> in (width, colour) order. A future pre-list cites the same ids. Skewed lines
+and lines off the pitch are not measured; a view where they pass LEFT_SHARE of the counted length is flagged.
+usage: python3 tools/misc_steel.py <set_dir>     (the four outputs are removed first; exit 1 with the list of problems)
+"""
+import bisect
+import collections
+import csv
+import functools
+import glob
+import json
+import math
+import os
+import re
+import sys
+from fractions import Fraction
+
+import fitz
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import assemble  # noqa: E402
+import build3d  # noqa: E402
+import connections  # noqa: E402
+
+CATEGORIES = ("stair", "rail", "grating", "ladder", "canopy", "screenwall", "girt", "embed", "lintel", "deck", "bent_plate",
+              "edge_angle", "other")
+SHAPES = ("line", "polyline", "outline", "point", "hatch", "none")
+SPACES = ("plan_pt", "elev_pt", "ft")
+ENUMS = {"supply": ("SSE", "by others", "sub", "not stated"), "design": ("drawn", "delegated"),
+         "basis": ("printed", "scaled", "inferred")}
+DIMS = {"girth_in", "t_in", "w_in", "len_in", "height_in", "lines", "infill", "going_in", "rise_in", "treads", "bar", "cross_bar"}
+REQUIRED = ("id", "category", "shape", "supply", "design", "basis", "source")
+LB_IN3 = 0.2836          # steel, as the guide's plate weight
+MIN_LINES, NEIGHBOUR_SHARE, PITCH_TOL = 10, 0.9, 0.03   # a hatch: 10+ lines, 90 % with a line one pitch away (3 % of it)
+ROWS_VS_COLS = 0.01
+LEFT_SHARE = 0.002       # same-pen line length a view leaves out of the hatch, as a share of what it counted
+OUTPUTS = ("misc_estimate.json", "misc_meshes.json", "misc_members.json", "misc_questions.json")
+NOT_BUILT = ("stair", "rail", "ladder", "deck")     # their own steps: stairs, rails, ladders, deck
+NEAR_FT = 1.0            # one line: a duplicate across readers, or a piece already in the frame
+PARALLEL_DEG = 10.0      # a piece square across a frame member is not that member
+RESOLVED = ("girth_in", "t_in", "w_in", "len_in", "bar", "cross_bar")     # dims the builder reads; their names must be declared
+NPTS = {"line": (2, 2), "polyline": (2, 10 ** 6), "point": (1, 1), "outline": (3, 10 ** 6)}
+# ponytail: Bolts & Studs is routed by the part's words; a dims key (dia_len, grade) is firmer once a reader gives studs.
+STUDS = re.compile(r"(?i)\bstuds?\b|\bDBA\b|\banchor (rod|bolt)s?\b")
+
+
+# ---------- reader files and gates ----------
+
+def load(sd, level_names):
+    """(readers, problems): every misc/*.json reader file checked against the fixed schema."""
+    readers, problems, seen, used = [], [], {}, {}
+    for f in sorted(glob.glob(os.path.join(sd, "misc", "*.json"))):
+        if os.path.basename(f) in ("prelist.json", "groups.json"):
+            continue
+        r = json.load(open(f))
+        r.setdefault("reader", os.path.basename(f)[:-5])
+        if r["reader"] in {x["reader"] for x in readers}:              # duplicates collapse across reader names only
+            problems.append(f"{os.path.basename(f)}: reader name {r['reader']!r} used by another file")
+        readers.append(r)
+        problems += [f"{os.path.basename(f)} assumed {a}: needs name and value" for a in r.get("assumed", [])
+                     if a.get("name") in (None, "") or a.get("value") is None]
+        for it in r.get("items", []):
+            where = f"{os.path.basename(f)} item {it.get('id')}"
+            problems += [f"{where}: missing {k}" for k in REQUIRED if it.get(k) in (None, "")]
+            if it.get("id") in seen:
+                problems.append(f"{where}: duplicate id (also in {seen[it['id']]})")
+            seen.setdefault(it.get("id"), os.path.basename(f))
+            c = it.get("count")
+            if c is not None and (type(c) is not int or c < 1):              # type(): True is an int too
+                problems.append(f"{where}: count {c!r} not a whole number >= 1")
+            if it.get("category") not in CATEGORIES:
+                problems.append(f"{where}: unknown category {it.get('category')!r}")
+            if it.get("shape") not in SHAPES:
+                problems.append(f"{where}: unknown shape {it.get('shape')!r}")
+            problems += [f"{where}: {k} {it.get(k)!r} not one of {v}" for k, v in ENUMS.items() if it.get(k) not in v]
+            problems += [f"{where}: unknown dims key {k}" for k in set(it.get("dims") or {}) - DIMS]
+            problems += [f"{where}: unknown level {lv}" for lv in it.get("levels") or [] if lv not in level_names]
+            if len(set(it.get("levels") or [])) != len(it.get("levels") or []):
+                problems.append(f"{where}: a level listed twice")
+            if it.get("shape") == "hatch":
+                ids = it.get("hatch_ids") or []
+                if not ids or not all(re.fullmatch(r"H\d+-\d+", str(h)) for h in ids):
+                    problems.append(f"{where}: hatch needs hatch_ids like H12-0")
+                # ponytail: an item measures every view of the page, so one family cannot be split between two grating
+                # types; that needs a per-item view or region filter in the schema.
+                for h in ids:
+                    if h in used:
+                        problems.append(f"{where}: {h} already measured for item {used[h]}")
+                    used.setdefault(h, it.get("id"))
+                if not it.get("levels"):
+                    problems.append(f"{where}: hatch needs levels")
+            elif it.get("shape") in SHAPES and it["shape"] != "none":
+                sp, pts, dz = it.get("space"), it.get("pts") or [], it.get("dz_ft")
+                lo, hi = NPTS[it["shape"]]
+                if sp not in SPACES:
+                    problems.append(f"{where}: space {sp!r} not one of {SPACES}")
+                if not lo <= len(pts) <= hi or not all(isinstance(p, list) and len(p) in ((2, 3) if sp == "ft" else (2,)) and
+                                                       all(isinstance(c, (int, float)) for c in p[:2]) for p in pts):
+                    problems.append(f"{where}: pts needs {lo}{'+' if hi > lo else ''} points of 2 numbers (ft: 2 or 3)")
+                if sp == "plan_pt" and type(it.get("page")) is not int:
+                    problems.append(f"{where}: plan_pt needs page as a whole number")
+                if sp == "elev_pt" and not it.get("view"):
+                    problems.append(f"{where}: elev_pt needs view")
+                if sp == "ft" and len(it.get("levels") or []) > 1 and any(len(p) == 3 for p in pts if isinstance(p, list)):
+                    problems.append(f"{where}: ft points with Z stand on one level, not {len(it['levels'])}")
+                if isinstance(dz, list) and len(dz) != len(pts):
+                    problems.append(f"{where}: dz_ft needs one value per point")
+                isnum = lambda c: isinstance(c, (int, float)) and not isinstance(c, bool)
+                if dz is not None and not all(map(isnum, dz if isinstance(dz, list) else [dz])) or \
+                        not all(isnum(p[2]) for p in pts if isinstance(p, list) and len(p) == 3):
+                    problems.append(f"{where}: dz_ft and a third coordinate must be numbers")
+        for n in r.get("not_present", []):
+            if n.get("category") not in CATEGORIES or not n.get("where_looked"):
+                problems.append(f"{os.path.basename(f)} not_present {n}: needs a known category and where_looked")
+    return readers, problems
+
+
+def prelist_gates(sd, readers):
+    """Problems from the pre-list gates, or None when misc/prelist.json does not exist (gates skipped)."""
+    path = os.path.join(sd, "misc", "prelist.json")
+    if not os.path.exists(path):
+        return None
+    ids = {p["id"] for p in json.load(open(path))}
+    claimed = collections.Counter(c["id"] for r in readers for c in r.get("claims", []))
+    out = [f"pre-list id {i} claimed {claimed[i]} times" for i in sorted(ids) if claimed[i] != 1]
+    out += [f"claim {i} is not a pre-list id" for i in sorted(set(claimed) - ids)]
+    items = {it.get("id"): it for r in readers for it in r.get("items", [])}
+    claims = [c for r in readers for c in r.get("claims", [])]
+    by = {c["id"]: c.get("item") for c in claims}
+    out += [f"claim {c['id']} names item {c['item']!r}, which no reader lists" for c in claims
+            if c.get("item") is not None and c["item"] not in items]
+    out += [f"item {i} uses {h}, which is claimed by {by.get(h)!r}" for i, it in items.items() for h in it.get("hatch_ids") or []
+            if by.get(h) != i]
+    have = {it.get("category") for r in readers for it in r.get("items", [])} | \
+           {n.get("category") for r in readers for n in r.get("not_present", [])}
+    return out + [f"category {c}: no rows and no not_present row" for c in CATEGORIES if c not in have]
+
+
+def dim(it, k, K, flags):
+    """dims[k], an assumed constant's name replaced by its value; the item becomes one of its users and is flagged."""
+    val = (it.get("dims") or {}).get(k)
+    if isinstance(val, str) and val in K:
+        K[val]["users"].append(it["id"])
+        flags.append(f"assumed {val} = {K[val]['value']} ({K[val]['source']})")
+        val = K[val]["value"]
+    return val
+
+
+def constants(readers, conf):
+    """(name -> {value, unit, basis, source, users}, problems): readers' assumed values; config misc_assumed overrides."""
+    out, problems = {}, []
+    for r in readers:
+        for a in r.get("assumed", []):
+            if a.get("name") in out and out[a["name"]]["value"] != a.get("value"):
+                problems.append(f"assumed {a['name']}: {out[a['name']]['value']!r} vs {a.get('value')!r} ({r['reader']})")
+            out[a.get("name")] = dict(a, source=f"reader {r['reader']}", users=[])
+    for k, v in (conf.get("misc_assumed") or {}).items():
+        out[k] = dict(out.get(k, {"name": k}), value=v, source="config misc_assumed", users=[])
+    return out, problems
+
+
+# ---------- hatch ----------
+
+def page_lines(page):
+    """{(width, colour): {"h": [(y, x0, x1)], "v": [(x, y0, y1)], "d": [((x, y), (x, y))]}} stroked lines in displayed
+    page pt (pdf_prep's rotation, so the sheet transforms apply), "d" the skewed ones; pNN.json segments drop the colour,
+    hence the PDF."""
+    M, out = page.rotation_matrix, collections.defaultdict(lambda: {"h": [], "v": [], "d": []})
+    for d in page.get_drawings():
+        if "s" not in (d.get("type") or "") or not d.get("color"):
+            continue
+        key = (round(d.get("width") or 0.0, 2), tuple(round(c, 3) for c in d["color"]))
+        for it in d["items"]:
+            if it[0] == "l":
+                p, q = it[1] * M, it[2] * M
+                if abs(p.y - q.y) < 0.05:
+                    out[key]["h"].append(((p.y + q.y) / 2, p.x, q.x))
+                elif abs(p.x - q.x) < 0.05:
+                    out[key]["v"].append(((p.x + q.x) / 2, p.y, q.y))
+                else:
+                    out[key]["d"].append(((p.x, p.y), (q.x, q.y)))
+    return out
+
+
+def near(keys, c, p, tol):
+    """Keys one pitch p from c (either side), keys sorted."""
+    return [k for s in (-p, p) for k in keys[bisect.bisect_left(keys, c + s - tol):bisect.bisect_right(keys, c + s + tol)]]
+
+
+def distinct(coords, width):
+    """Sorted line coordinates, one per line: a line closer than the stroke width to the previous one is the same line."""
+    u = []
+    for c in sorted(coords):
+        if not u or c - u[-1] > width:
+            u.append(c)
+    return u
+
+
+def pitch(coords, width):
+    """Hatch pitch: the mode of the gaps between distinct lines, or None when the class is not a regular hatch. The
+    neighbour share, not the mode's share, decides: stacked views interleave."""
+    u = distinct(coords, width)
+    if len(u) < MIN_LINES:
+        return None
+    p = collections.Counter(round(b - a, 2) for a, b in zip(u, u[1:])).most_common(1)[0][0]
+    tol = PITCH_TOL * p
+    return p if sum(bool(near(u, c, p, tol)) for c in u) >= NEIGHBOUR_SHARE * len(u) else None
+
+
+def hatch_families(page):
+    """[{id H<page>-<n>, width, color, pitch {h, v}, lines}] for every (width, colour) class whose axis-aligned lines
+    have a regular pitch."""
+    out = []
+    for (w, col), lines in sorted(page_lines(page).items()):
+        p = {o: pitch([c for c, _, _ in lines[o]], w) for o in "hv"}
+        if p["h"] or p["v"]:
+            out.append({"id": f"H{page.number + 1}-{len(out)}", "width": w, "color": list(col), "pitch": p, "lines": lines})
+    return out
+
+
+def clip(v, a, b):
+    """(t0, t1) of the page segment a-b inside view v's sheet box and owned region (lo <= X < hi), or None.
+    Affine transforms keep t, so the ft limits are linear in t too. A null region owns nothing."""
+    if v["region"] is None:
+        return None
+    d = (b[0] - a[0], b[1] - a[1])
+    cons = []
+    if v["box"]:
+        x0, y0, x1, y1 = v["box"]
+        cons += [(a[0], d[0], x0, x1), (a[1], d[1], y0, y1)]
+    for key, A in (("X", v["ax"]), ("Y", v["ay"])):
+        lo, hi = v["region"].get(key) or (None, None)
+        cons.append((A[0] * a[0] + A[1] * a[1] + A[2], A[0] * d[0] + A[1] * d[1], lo, hi))
+    t0, t1 = 0.0, 1.0
+    for f0, df, lo, hi in cons:
+        for bound, s in ((lo, 1), (hi, -1)):
+            if bound is None:
+                continue
+            g0, dg = s * (f0 - bound), s * df            # inside where g0 + dg t >= 0
+            if abs(dg) < 1e-12:
+                if g0 < 0:
+                    return None
+            elif dg > 0:
+                t0 = max(t0, -g0 / dg)
+            else:
+                t1 = min(t1, -g0 / dg)
+    return (t0, t1) if t1 > t0 else None
+
+
+def overlap(r, s):
+    """True when two owned regions (ft; a null bound or a missing axis is open) share an area; touching is not."""
+    def span(q, k):
+        lo, hi = q.get(k) or (None, None)
+        return (-math.inf if lo is None else lo, math.inf if hi is None else hi)
+    return all(max(span(r, k)[0], span(s, k)[0]) < min(span(r, k)[1], span(s, k)[1]) for k in "XY")
+
+
+def union(spans):
+    """Length covered by spans [(a, b)], overlaps once."""
+    n, end = 0.0, -math.inf
+    for a, b in sorted(spans):
+        n += max(0.0, b - max(a, end))
+        end = max(end, b)
+    return n
+
+
+def rows_of(lines, o, v, width):
+    """{coordinate: [(a, b)]} the family's lines of orientation o clipped to view v; a line drawn twice within the stroke
+    width is one row, so its spans merge instead of counting twice."""
+    rows, u = collections.defaultdict(list), distinct([c for c, _, _ in lines], width)
+    for c, a, b in lines:
+        pa, pb = ((a, c), (b, c)) if o == "h" else ((c, a), (c, b))
+        t = clip(v, pa, pb)
+        if t:
+            rows[round(u[bisect.bisect_right(u, c) - 1], 2)].append(tuple(sorted((a + t[0] * (b - a), a + t[1] * (b - a)))))
+    return rows
+
+
+def strips(rows, p):
+    """{coordinate: merged spans}: a span counts where a row one pitch away overlaps half of it (a lone line of the
+    family is an edge or a leader, not hatch)."""
+    keys, tol, out = sorted(rows), PITCH_TOL * p, {}
+    for c in keys:
+        nb = [s for k in near(keys, c, p, tol) for s in rows[k]]
+        merged = []
+        for a, b in sorted(s for s in rows[c] if any(min(s[1], y) - max(s[0], x) > 0.5 * (s[1] - s[0]) for x, y in nb)):
+            if merged and a <= merged[-1][1] + 0.01:
+                merged[-1][1] = max(merged[-1][1], b)
+            else:
+                merged.append([a, b])
+        if merged:
+            out[c] = merged
+    return out
+
+
+def rects(strip, p):
+    """Rows one pitch apart with matching spans merged into rectangles (a, b, c0, c1); row c covers c +- p/2."""
+    tol, done, live = PITCH_TOL * p, [], []
+    for c in sorted(strip):
+        nxt = []
+        for a, b in strip[c]:
+            r = next((r for r in live if abs(r[0] - a) <= tol and abs(r[1] - b) <= tol and abs(c - r[3] - p) <= tol), None)
+            if r:
+                live.remove(r)
+            nxt.append([a, b, r[2] if r else c, c])
+        done += live
+        live = nxt
+    return [(a, b, c0 - p / 2, c1 + p / 2) for a, b, c0, c1 in done + live]
+
+
+def measure(fam, v):
+    """{sf_rows, sf_cols, rects, hatch_pt, left_pt}: hatch area in view v by rows (the first regular orientation) and by
+    the other as a check; rects (page pt, in the row orientation) for the 3D boxes; left_pt the family's line length in
+    the view that is not hatch (skewed, off the pitch, an orientation with no pitch, edges), hatch_pt what was counted."""
+    det = abs(v["ax"][0] * v["ay"][1] - v["ax"][1] * v["ay"][0])     # sf per pt2
+    os_ = [o for o in "hv" if fam["pitch"][o]]
+    res = {"orient": os_[0], "sf_rows": None, "sf_cols": None, "hatch_pt": 0.0,
+           "left_pt": sum((t[1] - t[0]) * math.dist(a, b) for a, b in fam["lines"].get("d", []) for t in [clip(v, a, b)] if t)}
+    for o in "hv":
+        rows, p = rows_of(fam["lines"][o], o, v, fam["width"]), fam["pitch"][o]
+        res["left_pt"] += sum(union(s) for s in rows.values())
+        if not p:
+            continue
+        st = strips(rows, p)
+        n = sum(b - a for spans in st.values() for a, b in spans)
+        res["hatch_pt"] += n
+        res["left_pt"] -= n
+        res["sf_rows" if o == os_[0] else "sf_cols"] = n * p * det
+        if o == os_[0]:
+            res["rects"] = rects(st, p)
+    return res
+
+
+# ---------- grating ----------
+
+def inches(s):
+    return float(sum(Fraction(x) for x in s.split()))
+
+
+def bar(s):
+    """'1 1/2 x 3/16 @ 1 3/16' or '1-1/2 x 3/16 @ 1-3/16' -> (1.5, 0.1875, 1.1875); '1/4 sq @ 4' -> (0.25, 0.25, 4.0):
+    depth, thickness, spacing in. ValueError unless two sizes (one for sq), one spacing, all above 0."""
+    size, at = re.sub(r"(\d)\s*-\s*(\d+/\d+)", r"\1 \2", s.lower()).split("@")
+    num = r"\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?"
+    n, sp, sq = [inches(x) for x in re.findall(num, size)], [inches(x) for x in re.findall(num, at)], "sq" in size
+    if len(n) != (1 if sq else 2) or len(sp) != 1 or min(n + sp) <= 0:
+        raise ValueError(s)
+    return (n[0], n[0] if sq else n[1], sp[0])
+
+
+def lb_sf(bearing, cross):
+    """Grating weight from its bars: bars per ft x lb/ft of one bar (bearing + cross)."""
+    return sum(12 / s * d * t * LB_IN3 * 12 for d, t, s in (bar(bearing), bar(cross)))
+
+
+def grating(S, it, K, fams):
+    """(Grating-tab row, meshes, rfi rows, problems, {(page, view): owned region} of the views that measured hatch)."""
+    flags, problems, meshes, areas, rfi = list(it.get("flags") or []), [], [], [], []
+    others, n_ = it.get("supply") == "by others", it.get("count") or 1
+    dims, owned = {}, {}
+    for k in ("bar", "cross_bar"):
+        val = dim(it, k, K, flags)
+        if val:
+            try:
+                bar(val)
+                dims[k] = val
+            except (ValueError, IndexError, ZeroDivisionError, AttributeError, TypeError):
+                problems.append(f"item {it['id']}: dims {k} {val!r} not like '1 1/2 x 3/16 @ 1 3/16' or '1/4 sq @ 4'")
+    if len(dims) < 2 and not others:
+        rfi.append({"id": it["id"], "question": f"grating {', '.join(k for k in ('bar', 'cross_bar') if k not in dims)} not given",
+                    "source": it.get("source")})
+        flags.append("lb/SF not computed: bar sizes not given")
+    if others:
+        flags.append("by others: SF kept, not priced, not drawn")
+    if n_ > 1:
+        flags.append(f"count {n_}: drawn once")
+    sf = 0.0
+    for h in it["hatch_ids"]:
+        page = int(h[1:].split("-")[0])
+        fam = next((f for f in fams(page) if f["id"] == h), None)
+        if fam is None or not S.views[page]:
+            problems.append(f"item {it['id']}: {h} " + ("is not a hatch family on that page (only axis-aligned lines at a regular "
+                                                        "pitch are; a hatch in a rotated view is not found)" if fam is None else
+                                                        "page has no transform"))
+            continue
+        if sum((s or {}).get("page") == page for s in S.J("skel/grids.json")["sheets"]) > len(S.views[page]):
+            problems.append(f"item {it['id']}: page {page} has a view without a transform; its hatch would be lost")
+            continue
+        if len(S.views[page]) > 1 and not all(v["box"] for v in S.views[page]):
+            problems.append(f"item {it['id']}: page {page} has several views and one lacks sheet_box_pt")
+            continue
+        for v in S.views[page]:
+            m = measure(fam, v)
+            r, c = m["sf_rows"], m["sf_cols"]
+            areas.append({"hatch_id": h, "page": page, "view": v["view"], "sf_rows": round(r), "sf_cols": None if c is None else round(c)})
+            if c is None:
+                flags.append(f"{h}: one orientation only, no rows vs columns check")
+            elif max(r, c) > 0 and abs(r - c) > ROWS_VS_COLS * max(r, c):
+                flags.append(f"{h} p{page} view {v['view']}: rows {r:,.0f} vs columns {c:,.0f} sf")
+            if m["left_pt"] > max(LEFT_SHARE * m["hatch_pt"], 1.0):
+                flags.append(f"{h} p{page} view {v['view']}: {m['left_pt']:,.0f} pt of its lines not counted as hatch vs "
+                             f"{m['hatch_pt']:,.0f} pt counted (skewed, another pitch, or edges)")
+            if r > 0:
+                owned[(page, v["view"])] = v["region"]
+            sf += r
+            for lv in [] if others else it["levels"]:
+                z = S.tos.get(lv)
+                if z is None:
+                    flags.append(f"no T/steel for level {lv}: not drawn")
+                    continue
+                d_ft = bar(dims["bar"])[0] / 12 if "bar" in dims else 1 / 12      # 1 in slab when the bars are not given
+                for k, (a, b, c0, c1) in enumerate(m["rects"]):
+                    corners = [(a, c0), (b, c0), (b, c1), (a, c1)] if m["orient"] == "h" else [(c0, a), (c0, b), (c1, b), (c1, a)]
+                    pts = [list(S.to_ft(v, x, y)) + [z + d_ft / 2] for x, y in corners]
+                    vs, fs = connections.slab(pts, [0, 0, 1], d_ft * 12)
+                    meshes.append({"name": f"{it['id']} {h} {v['view'] or ''} {lv} {k}".replace("  ", " "), "collection": "Misc/grating",
+                                   "kind": "mesh", "layer": "misc", "verts": [round(x, 4) for p in vs for x in p], "faces": fs})
+    sf *= len(it["levels"]) * n_
+    if round(sf) == 0 and not problems:
+        problems.append(f"item {it['id']}: 0 sf measured (owned regions null or elsewhere?)")
+    sf, w = round(sf), round(lb_sf(dims["bar"], dims["cross_bar"]), 2) if len(dims) == 2 else None   # total from the row's own columns
+    row = {"tab": "Note Only" if others else "Grating", "id": it["id"], "category": "grating", "size": it.get("size"), "unit": "SF", "qty": sf,
+           "length_ft": None, "description": ", ".join(x for x in (it.get("part"), dims.get("bar") and f"bearing bars {dims['bar']}",
+                                                                   dims.get("cross_bar") and f"cross bars {dims['cross_bar']}",
+                                                                   "at " + ", ".join(it["levels"])) if x),
+           "source": it.get("source"), "flag": "; ".join(dict.fromkeys(flags)), "estimated": any(f.startswith("assumed ") for f in flags),
+           "basis": it.get("basis"), "consumes": list(it["hatch_ids"]), "supply": it.get("supply"), "design": it.get("design"),
+           "type": it.get("size") or it.get("part"), "lb_sf": w, "sf": sf, "total_lb": None if w is None else round(w * sf),
+           "areas": areas}
+    if others:
+        del row["lb_sf"], row["total_lb"]
+    return row, meshes, rfi, problems, owned
+
+
+# ---------- core: line, polyline, point and none items ----------
+
+def tables():
+    """(sections, lb/ft) from Shapes.csv: build3d's sections and the table's weight column."""
+    plf = {r[1].upper(): float(r[5]) for r in list(csv.reader(open(build3d.SHAPES, encoding="utf-8")))[3:]
+           if r[1] and r[5] not in ("", "-", "–")}
+    return build3d.load_shapes(), plf
+
+
+def num(v):
+    """A dims value in inches: a number or a string like '1 3/4' or '1/4"'."""
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else inches(str(v).replace('"', "").strip())
+
+
+def pieces(S, it):
+    """[(level, [[X, Y, Z or None], ...])], one per level (level None when none is named). ValueError when a plan_pt
+    page or view has no transform."""
+    pts, dz = it["pts"], it.get("dz_ft")
+    dz = [0.0] * len(pts) if dz is None else dz if isinstance(dz, list) else [dz] * len(pts)
+    if it["space"] == "plan_pt":
+        vs = S.views.get(it["page"]) or []
+        if not vs:
+            raise ValueError(f"page {it['page']} has no sheet transform")
+        if it.get("view") in (None, ""):
+            v = vs[0] if len(vs) == 1 else S.view_of(it["page"], *pts[0])
+        else:                                    # a page's only view with no label takes any label
+            v = next((v for v in vs if str(v["view"]) == str(it["view"])), vs[0] if len(vs) == 1 and vs[0]["view"] in (None, "") else None)
+        if v is None:
+            raise ValueError(f"page {it['page']} has no view {it['view']!r}")
+        xy = [S.to_ft(v, *p) for p in pts]
+    else:
+        xy = [p[:2] for p in pts]
+    out = []
+    for lv in it.get("levels") or [None]:
+        tos = S.tos.get(lv)
+        out.append((lv, [[x, y, p[2] if len(p) == 3 and it["space"] == "ft" else None if tos is None else tos + d]
+                         for (x, y), p, d in zip(xy, pts, dz)]))
+    return out
+
+
+def same_line(a, b):
+    """Two pieces (level, points) are one line: every point within NEAR_FT in plan (either direction), Z within NEAR_FT
+    when both are known, the same level when not."""
+    (la, p), (lb, q) = a, b
+    close = lambda u, v: math.dist(u[:2], v[:2]) <= NEAR_FT and (abs(u[2] - v[2]) <= NEAR_FT if None not in (u[2], v[2]) else la == lb)
+    return len(p) == len(q) and any(all(map(close, p, r)) for r in (q, q[::-1]))
+
+
+def on_member(a, b, m):
+    """True when segment a-b lies on frame member m: parallel to it (within PARALLEL_DEG) and both ends within NEAR_FT of
+    its line and inside its span (NEAR_FT past an end too: a frame piece trimmed at its supports is still that piece)."""
+    d = [m["p1"][i] - m["p0"][i] for i in range(3)]
+    s = [b[i] - a[i] for i in range(3)]
+    L, ls = math.sqrt(sum(c * c for c in d)), math.sqrt(sum(c * c for c in s))
+    if L < 1e-6 or abs(sum(s[i] * d[i] for i in range(3))) < math.cos(math.radians(PARALLEL_DEG)) * ls * L:
+        return False
+    for x in (a, b):
+        w = [x[i] - m["p0"][i] for i in range(3)]
+        t = sum(w[i] * d[i] for i in range(3)) / L
+        if not -NEAR_FT <= t <= L + NEAR_FT or math.sqrt(max(0.0, sum(c * c for c in w) - t * t)) > NEAR_FT:
+            return False
+    return True
+
+
+def plate_tw(it, K, flags):
+    """(t, w) in of a plate item: a bent plate's thickness and girth, a flat plate's thickness and width; t from dims t_in,
+    else the PL size. None when either is not given."""
+    w = dim(it, "girth_in" if it["category"] == "bent_plate" else "w_in", K, flags)
+    t = dim(it, "t_in", K, flags)
+    if t is None:
+        m = re.match(r"PL\s*(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)", (it.get("size") or "").upper())   # PL1/4, PL 1 3/4X14
+        t = m and m.group(1)
+    try:
+        return (num(t), num(w)) if t is not None and w is not None and num(t) > 0 and num(w) > 0 else None
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def tab_of(it):
+    if it.get("supply") == "by others":
+        return "Note Only"
+    if it["category"] == "bent_plate":
+        return "Bent Plate"
+    if (it.get("size") or "").upper().startswith("PL"):     # a plate on anchor rods is still a plate
+        return "Plate"
+    return "Bolts & Studs" if STUDS.search(it.get("part") or "") else "Manual Entry"
+
+
+def plen(pts):
+    """Length of a point list, ft: 3D when every Z is known, else in plan."""
+    return sum(math.dist(p, q) if None not in (p[2], q[2]) else math.dist(p[:2], q[:2]) for p, q in zip(pts, pts[1:]))
+
+
+def row(it, tab, size, n, total_ft, tw, lb_ft, flags, consumes):
+    """(estimate row, what is missing or None): weights stay None (and flagged) when the size, the length, the lb/ft or a
+    plate dimension is not given."""
+    each = total_ft / n if total_ft else None
+    miss = None
+    if tab not in ("Note Only", "Bolts & Studs"):
+        miss = "size" if size is None else "length" if not each else f"lb/ft of {size}" if tab == "Manual Entry" and not lb_ft \
+            else "plate width or thickness" if tab in ("Plate", "Bent Plate") and not tw else None
+    r = {"tab": tab, "id": it["id"], "category": it["category"], "size": it.get("size"), "unit": "ea", "qty": n,
+         "length_ft": None if each is None else round(each, 2),
+         "description": ", ".join(x for x in (it.get("part"), it.get("levels") and "at " + ", ".join(it["levels"])) if x),
+         "source": it.get("source"), "flag": "; ".join(dict.fromkeys(flags + ([f"lb not computed: {miss} not given"] if miss else []))),
+         "estimated": it.get("basis") != "printed" or any(f.startswith("assumed ") for f in flags), "basis": it.get("basis"),
+         "consumes": consumes.get(it["id"], []), "supply": it.get("supply"), "design": it.get("design")}
+    if tab == "Manual Entry":
+        r.update(lb_ft=lb_ft, total_lb=None if miss else round(lb_ft * total_ft, 1))
+    elif tab == "Plate":
+        r.update(t_in=tw and tw[0], w_in=tw and tw[1], len_in=each and round(each * 12, 2),
+                 total_lb=None if miss else round(tw[0] * tw[1] * total_ft * 12 * LB_IN3, 1))
+    elif tab == "Bent Plate":
+        r.update(t_in=tw and tw[0], w_in=tw and tw[1], len_in=each and round(each * 12, 2),
+                 lbs_each=None if miss else round(tw[0] * tw[1] * each * 12 * LB_IN3, 1),
+                 total_lbs=None if miss else round(tw[0] * tw[1] * total_ft * 12 * LB_IN3, 1))
+    elif tab == "Bolts & Studs":
+        r.update(dia_len=it.get("size"), grade=None)
+    return r, miss
+
+
+def build(S, items, K, frame, shapes, plf, consumes):
+    """Core items (each carrying its reader's name in "reader") into bins, estimate rows, members and meshes."""
+    bins = {b: [] for b in ("members", "quantities", "rfi", "in_model")}
+    out = {"bins": bins, "duplicates": [], "members": [], "meshes": [], "est": [], "rfi": [], "not_given": [], "in_model": [],
+           "problems": []}
+    model = collections.defaultdict(list)
+    for m in frame:
+        if S.size(m.get("size")):
+            model[build3d.norm(S.size(m["size"]))].append(m)
+    kept = []                                    # (reader, category, size key, piece, item) of every piece kept so far
+    sig = lambda x: (x["supply"], x["design"], x.get("count") or 1)
+    # stated supplies first (stable): a repeat that leaves supply unstated loses to the stated row, whatever the file order
+    for it in sorted(items, key=lambda it: it["supply"] == "not stated"):
+        size, flags, tab = S.size(it.get("size")), list(it.get("flags") or []), tab_of(it)
+        try:
+            ps = [] if it["shape"] == "none" else pieces(S, it)
+        except ValueError as e:
+            out["problems"].append(f"item {it['id']}: {e}")
+            continue
+        count, key = it.get("count") or 1, build3d.norm(size or "")
+        if it["shape"] in ("line", "polyline") and any(plen(pts[i:i + 2]) < 0.01 for _, pts in ps for i in range(len(pts) - 1)):
+            out["problems"].append(f"item {it['id']}: a segment of zero length (a point item is shape point)")
+            continue
+        same = [next((k[4] for k in kept if k[0] != it["reader"] and k[1:3] == (it["category"], key) and same_line(p, k[3])), None)
+                for p in ps]
+        for o in {o["id"]: o for o in same if o}.values():
+            a, b = sig(o), sig(it)
+            if a != b and not (a[1:] == b[1:] and b[0] == "not stated"):        # this row's 'not stated' loses nothing
+                out["problems"].append(f"item {it['id']} ({it['reader']}) repeats {o['id']} ({o['reader']}) but disagrees: "
+                                       f"supply, design, count {b} vs {a}")
+        kept += [(it["reader"], it["category"], key, p, it) for p, o in zip(ps, same) if not o]
+        if ps and all(same):
+            ids = list(dict.fromkeys(o["id"] for o in same))
+            out["duplicates"].append({"id": it["id"], "same_as": ids[0] if len(ids) == 1 else ids})
+            continue
+        flags += [f"{lv} already listed as {o['id']} ({o['reader']}): not added" for (lv, _), o in zip(ps, same) if o]
+        ps = [p for p, o in zip(ps, same) if not o]
+        tw = plate_tw(it, K, flags) if it["category"] == "bent_plate" or (size or "").startswith("PL") else None
+        quantity = it["supply"] == "by others" or it["shape"] in ("point", "none") or count > 1
+        nolv = [lv for lv, pts in ps if any(p[2] is None for p in pts)]
+        why = None
+        if quantity:                             # not drawn: needs no position, level or weighable size
+            pass
+        elif size is None:
+            why = "size not given"
+        elif it["category"] == "bent_plate" or size.startswith("PL"):
+            why = None if tw else f"{'girth' if it['category'] == 'bent_plate' else 'width'} or thickness not given"
+        elif key not in shapes:
+            why = f"size {size} not in the shapes table"
+        if not quantity and not why and nolv:
+            why = "level not given" + ("" if nolv == [None] else f" ({', '.join(nolv)}: no T/steel)")
+        if why:
+            bins["rfi"].append(it["id"])
+            out["rfi"].append({"id": it["id"], "question": f"{it.get('part') or it['category']} {it.get('size') or ''}: {why}",
+                               "source": it.get("source")})
+            continue
+        # a count > 1 line is tested too: the frame member is one of its count
+        lines = it["shape"] in ("line", "polyline") and it["supply"] != "by others" and not nolv
+        hit = [next((m["name"] for m in model[key] if all(on_member(p, q, m) for p, q in zip(pts, pts[1:]))), None)
+               if lines else None for _, pts in ps]
+        drawn = []
+        if not quantity:
+            drawn = [p for p, h in zip(ps, hit) if not h]
+            if not drawn:
+                bins["in_model"].append(it["id"])
+                out["in_model"].append({"id": it["id"], "model_member": hit[0] if len(hit) == 1 else hit})
+                continue
+        flags += [f"{lv or 'piece'} already in the model ({h}): {f'1 of {count} ' if quantity else ''}not added"
+                  for (lv, _), h in zip(ps, hit) if h]
+        if quantity and not lines and it["supply"] != "by others" and model.get(key):    # the frame has this size
+            flags.append("count from the reader, not checked against the frame")
+        if drawn:
+            n, total = len(drawn), sum(plen(pts) for _, pts in drawn)
+        else:
+            n = count * (len(ps) or max(1, len(it.get("levels") or []))) - sum(map(bool, hit))
+            total = sum((count - bool(h)) * plen(pts) for (_, pts), h in zip(ps, hit)) if it["shape"] in ("line", "polyline") else None
+        if not total and (it.get("dims") or {}).get("len_in") is not None:
+            try:
+                total = n * num(dim(it, "len_in", K, flags)) / 12
+            except (ValueError, ZeroDivisionError):
+                out["problems"].append(f"item {it['id']}: dims len_in {it['dims']['len_in']!r} not a length in inches")
+        bins["members" if drawn else "quantities"].append(it["id"])
+        r, miss = row(it, tab, size, n, total, tw, plf.get(key), flags, consumes)
+        out["est"].append(r)
+        if miss:
+            out["not_given"].append({"id": it["id"], "missing": miss, "source": it.get("source")})
+        for lv, pts in drawn:
+            for k, (p, q) in enumerate(zip(pts, pts[1:])):
+                name = it["id"] + (f" {lv}" if len(it.get("levels") or []) > 1 else "") + (f" #{k}" if len(pts) > 2 else "")
+                L = math.dist(p, q)
+                m = {"name": name, "kind": "column" if abs(q[2] - p[2]) > math.dist(p[:2], q[:2]) else "beam", "size": size,
+                     "p0": [round(c, 3) for c in p], "p1": [round(c, 3) for c in q], "level": lv, "collection": f"Misc/{it['category']}",
+                     "category": it["category"], "part": it.get("part"), "supply": it["supply"], "design": it["design"],
+                     "basis": it["basis"], "src": it.get("source"), "flags": flags, "length_ft": round(L, 2),
+                     "weight_lb": round(L * (tw[0] * tw[1] * 12 * LB_IN3 if tw else plf.get(key) or 0), 1),
+                     "plate": {"t_in": tw[0], "w_in": tw[1]} if tw else None}
+                out["members"].append(m)
+                if tw:                                    # plate standing on the line: thickness across, girth or width up
+                    ax, uw, uh, _ = build3d.frame(p, q, "beam", None)
+                    vs, fs = connections.box([(p[i] + q[i]) / 2 for i in range(3)], ax, uw, uh, L * 12, tw[0], tw[1])
+                else:
+                    vs, fs = build3d.member_mesh(dict(m, web="x"), shapes)
+                out["meshes"].append({"name": name, "collection": m["collection"], "kind": "mesh", "layer": "misc",
+                                      "verts": [round(c, 4) for v in vs for c in v], "faces": fs})
+    return out
+
+
+def main(sd):
+    for n in OUTPUTS:                           # first: after a refused or crashed run the last good run's files would read as its
+        if os.path.exists(os.path.join(sd, "data", n)):
+            os.remove(os.path.join(sd, "data", n))
+    S = assemble.Set(sd)
+    readers, problems = load(sd, set(S.tos))
+    if not readers and not problems:
+        print(f"no misc/*.json reader files in {sd}: nothing built (misc steel not read yet)")
+        return
+    gates = prelist_gates(sd, readers)
+    if gates is None:
+        print("pre-list gates skipped: no misc/prelist.json (claimed-once and every-category checks not run)")
+    problems += gates or []
+    K, kp = constants(readers, S.conf)
+    problems += kp
+    items = [dict(it, reader=r["reader"]) for r in readers for it in r.get("items", [])]
+    problems += [f"item {it['id']}: dims {k} {v!r} names no assumed constant" for it in items for k, v in (it.get("dims") or {}).items()
+                 if k in RESOLVED and isinstance(v, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", v) and v not in K]
+    consumes = collections.defaultdict(list)
+    for r in readers:
+        for c in r.get("claims", []):
+            if c.get("item") is not None:
+                consumes[c["item"]].append(c["id"])
+
+    @functools.lru_cache(None)
+    def fams(page):
+        pdf = fitz.open(S.conf["pdf"])                   # only hatch items need the PDF
+        return hatch_families(pdf[page - 1]) if 1 <= page <= len(pdf) else []
+    grat = [it for it in items if it.get("category") == "grating" and it.get("shape") == "hatch"]
+    later = [it for it in items if it not in grat and (it.get("category") in NOT_BUILT or it.get("shape") in ("outline", "hatch")
+                                                         or it.get("space") == "elev_pt")]
+    core = [it for it in items if it not in grat and it not in later]
+    est, meshes, rfi, res = [], [], [], None
+    if not problems:
+        owned = []                               # (item, levels, (page, view), region) of every view that measured hatch
+        for it in grat:
+            row_, ms, rq, pr, own = grating(S, it, K, fams)
+            est.append(row_)
+            meshes += ms
+            rfi += rq
+            problems += pr
+            owned += [(it["id"], set(it["levels"]), k, reg) for k, reg in own.items()]
+        # two views owning one area count it twice, in one item or across items on a shared level; one view twice is fine
+        # (its families are different lines, and a hatch id is measured for one item only)
+        problems += [f"p{a[2][0]} view {a[2][1]} ({a[0]}) and p{b[2][0]} view {b[2][1]} ({b[0]}) own overlapping areas on "
+                     f"{', '.join(sorted(a[1] & b[1]))}, which would count twice"
+                     for i, a in enumerate(owned) for b in owned[i + 1:] if a[2] != b[2] and a[1] & b[1] and overlap(a[3], b[3])]
+        if core:
+            path = os.path.join(sd, "data", "model_members.json")
+            frame = json.load(open(path)) if os.path.exists(path) else []
+            if not frame:
+                print("no data/model_members.json: nothing can be in_model")
+            res = build(S, core, K, frame, *tables(), consumes)
+            problems += res["problems"]
+    if problems:
+        print(f"{len(problems)} problems:\n  " + "\n  ".join(problems))
+        sys.exit(1)
+    res = res or build(S, [], K, [], {}, {}, consumes)
+    bins = dict(res["bins"], quantities=[it["id"] for it in grat] + res["bins"]["quantities"])
+    assert len(items) == sum(map(len, bins.values())) + len(res["duplicates"]) + len(later), "an item left every bin"
+    if later:
+        print("not built this round (rows kept in the reader files):", dict(collections.Counter(x["category"] for x in later)))
+    nps, have = collections.defaultdict(list), {it["category"] for it in items}
+    for r in readers:
+        for n in r.get("not_present", []):
+            nps[n["category"]].append((r["reader"], n["where_looked"]))
+    if set(nps) & have:                          # one reader's sheets lacked it, another's had it
+        print("not_present dropped, the category has rows:", ", ".join(sorted(set(nps) & have)))
+    est += res["est"] + [{"tab": "Note Only", "id": f"not present: {c}", "category": c, "size": None, "unit": None, "qty": 0,
+                          "length_ft": None, "description": f"Not present ({'; '.join(str(w) for _, w in v)})",
+                          "source": ", ".join(r for r, _ in v), "flag": "", "estimated": False, "basis": None, "consumes": [],
+                          "supply": None, "design": None} for c, v in nps.items() if c not in have]
+    meshes += res["meshes"]
+    qs = [dict(q, reader=r["reader"]) for r in readers for q in r.get("questions", [])]
+    qs += [{"question": f, "item": e["id"]} for e in est if e["category"] == "grating" for f in e["flag"].split("; ")
+           if f.split(" ")[0].rstrip(":") in e["consumes"]]
+    out = {"misc_estimate.json": est, "misc_meshes.json": meshes, "misc_members.json": res["members"],
+           "misc_questions.json": {"not_given": res["not_given"], "rfi": rfi + res["rfi"], "assumed": [K[k] for k in sorted(K)],
+                                   "questions": qs, "not_built": [{"id": it["id"], "category": it["category"]} for it in later],
+                                   "in_model": res["in_model"], "duplicates": res["duplicates"],
+                                   "bins": dict({k: len(v) for k, v in bins.items()}, duplicates=len(res["duplicates"]),
+                                                not_built=len(later), items=len(items))}}
+    for name, data in out.items():
+        json.dump(data, open(os.path.join(sd, "data", name), "w"), **({"separators": (",", ":")} if name == "misc_meshes.json" else {"indent": 1}))
+    for e in est:
+        if e["category"] != "grating" or "sf" not in e:
+            continue
+        print(f"{e['id']} ({e['tab']}): {e['sf']:,} sf" + (f" x {e['lb_sf']} lb/sf = {e['total_lb']:,} lb" if e.get("lb_sf") else
+                                                         "" if e["tab"] == "Note Only" else ", lb/sf not computed")
+              + f"  ({e['flag'] or 'no flags'})")
+        for a in e["areas"]:
+            print(f"   {a['hatch_id']} p{a['page']} view {a['view']}: rows {a['sf_rows']:,} sf, columns {a['sf_cols']} sf")
+    if core:
+        print(f"core: {len(core)} items -> members {len(bins['members'])} ({len(res['members'])} pieces, "
+              f"{sum(m['weight_lb'] for m in res['members']):,.0f} lb), quantities {len(res['bins']['quantities'])} "
+              f"({sum(e['qty'] for e in res['est'] if e['id'] in set(res['bins']['quantities'])):,} pieces), rfi {len(res['rfi'])}, "
+              f"in_model {len(res['in_model'])}, duplicates {len(res['duplicates'])}, not given {len(res['not_given'])}")
+    idle = sorted(set(S.conf.get("misc_assumed") or {}) - {a.get("name") for r in readers for a in r.get("assumed", [])})
+    if idle:
+        print("config misc_assumed names a constant no reader declares (a typo?):", ", ".join(idle))
+    size = os.path.getsize(os.path.join(sd, "data", "misc_meshes.json"))
+    print(f"{len(est)} estimate rows, {len(meshes)} meshes (misc_meshes.json {size // 1024} KB), {len(rfi) + len(res['rfi'])} RFI rows, "
+          f"{sum(len(k['users']) > 0 for k in K.values())} assumed constants in use")
+
+
+if __name__ == "__main__":
+    main(os.path.abspath(sys.argv[1]))

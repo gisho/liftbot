@@ -1,0 +1,437 @@
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import unittest
+import unittest.mock
+
+import fitz
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+import misc_steel as M
+
+# Synthetic plan at 12 pt/ft: a 10 x 5 ft hatch with its corner at (60, 60) pt, rows every 3 pt, columns every 6 pt.
+X0, Y0, K, PR, PC = 60.0, 60.0, 12.0, 3.0, 6.0
+AX, AY = [1 / K, 0, -X0 / K], [0, -1 / K, (Y0 + 5 * K) / K]          # X = (x - 60) / 12, Y = (120 - y) / 12
+OPEN = {"X": [None, None], "Y": [None, None]}
+ITEM = {"id": "G1", "category": "grating", "part": "bar grating", "size": "test", "shape": "hatch", "hatch_ids": ["H1-0"],
+        "levels": ["L1"], "count": 1, "dims": {"bar": "1 x 1/4 @ 1", "cross_bar": "CROSS"}, "supply": "sub",
+        "design": "drawn", "basis": "printed", "source": "synthetic"}
+
+
+def page():
+    doc = fitz.open()
+    pg = doc.new_page(width=400, height=400)
+    for k in range(20):
+        pg.draw_line((X0, Y0 + PR / 2 + k * PR), (X0 + 10 * K, Y0 + PR / 2 + k * PR), color=(0.5, 0.5, 0.5), width=0.3)
+        pg.draw_line((X0 + PC / 2 + k * PC, Y0), (X0 + PC / 2 + k * PC, Y0 + 5 * K), color=(0.5, 0.5, 0.5), width=0.3)
+    for y in (200, 203, 211, 219.5, 232, 241, 260, 262, 281, 300, 317, 333):      # irregular: not a hatch
+        pg.draw_line((60, y), (300, y), color=(0, 0, 0), width=1.0)
+    return doc, pg
+
+
+def view(region, box=None):
+    return {"view": None, "box": box, "ax": AX, "ay": AY, "region": region, "sheet": ""}
+
+
+def write_set(d, items, misc_assumed=None, sheets=None, draw=None):
+    doc, pg = page()
+    if draw:
+        draw(pg)
+    doc.save(os.path.join(d, "plan.pdf"))
+    for sub in ("skel", "misc", "data"):
+        os.makedirs(os.path.join(d, sub), exist_ok=True)
+    json.dump({"pdf": os.path.join(d, "plan.pdf"), "plans": {}, "misc_assumed": misc_assumed or {}}, open(os.path.join(d, "config.json"), "w"))
+    json.dump({"sheets": sheets or [{"page": 1, "view": None, "transform": {"X_ft": AX, "Y_ft": AY}, "owned_region_ft": OPEN}]},
+              open(os.path.join(d, "skel", "grids.json"), "w"))
+    json.dump({"levels": [{"name": "L1", "tos_steel_ft": 10.0}]}, open(os.path.join(d, "skel", "levels.json"), "w"))
+    json.dump({"reader": "g", "assumed": [{"name": "CROSS", "value": "1/4 sq @ 4", "unit": "in", "basis": "test"}], "items": items},
+              open(os.path.join(d, "misc", "g.json"), "w"))
+
+
+class Hatch(unittest.TestCase):
+    def test_finder_keeps_only_the_periodic_family(self):
+        _, pg = page()
+        fams = M.hatch_families(pg)
+        self.assertEqual([f["id"] for f in fams], ["H1-0"])
+        self.assertEqual((fams[0]["pitch"]["h"], fams[0]["pitch"]["v"]), (PR, PC))
+
+    def test_area_rows_columns_and_ownership(self):
+        _, pg = page()
+        fam = M.hatch_families(pg)[0]
+        m = M.measure(fam, view(OPEN))
+        self.assertAlmostEqual(m["sf_rows"], 50, delta=0.5)
+        self.assertAlmostEqual(m["sf_cols"], 50, delta=0.5)
+        self.assertAlmostEqual(m["left_pt"], 0, delta=0.5)          # every line of the family is hatch
+        self.assertEqual(len(m["rects"]), 1)                       # 20 equal rows merge into one box
+        west, east = M.measure(fam, view({"X": [None, 6.0]})), M.measure(fam, view({"X": [6.0, None]}))
+        self.assertAlmostEqual(west["sf_rows"], 30, delta=0.3)
+        self.assertAlmostEqual(east["sf_rows"], 20, delta=0.3)
+        self.assertAlmostEqual(east["sf_cols"], 20, delta=0.6)
+        self.assertEqual(M.measure(fam, view(None))["sf_rows"], 0)  # null owned region owns nothing
+        top = M.measure(fam, view(OPEN, box=[0, 0, 400, Y0 + 2.5 * K]))
+        self.assertAlmostEqual(top["sf_rows"], 25, delta=0.3)       # clipped to the view's sheet box
+
+    def test_opening_stray_line_and_rectangles(self):
+        rows = {round(1.5 + 3 * k, 2): [(0.0, 40.0), (80.0, 120.0)] if 5 <= k < 10 else [(0.0, 120.0)] for k in range(20)}
+        rows[300.0] = [(0.0, 120.0)]                                 # same style, no row a pitch away: not hatch
+        st = M.strips(rows, 3.0)
+        self.assertNotIn(300.0, st)
+        self.assertAlmostEqual(sum(b - a for s in st.values() for a, b in s) * 3.0, (20 * 120 - 5 * 40) * 3.0)
+        r = M.rects(st, 3.0)
+        self.assertEqual(len(r), 4)                                  # full rows, two beside the opening, full rows
+        self.assertAlmostEqual(sum((b - a) * (c1 - c0) for a, b, c0, c1 in r), (20 * 120 - 5 * 40) * 3.0)
+
+    def test_lines_left_out_of_the_hatch(self):
+        _, pg = page()
+        pg.draw_line((200, 200), (260, 260), color=(0.5, 0.5, 0.5), width=0.3)      # skewed, same pen
+        pg.draw_line((60, 300), (180, 300), color=(0.5, 0.5, 0.5), width=0.3)       # lone line, no row a pitch away
+        m = M.measure(M.hatch_families(pg)[0], view(OPEN))
+        self.assertAlmostEqual(m["sf_rows"], 50, delta=0.5)
+        self.assertAlmostEqual(m["left_pt"], 60 * 2 ** 0.5 + 120, delta=0.5)
+
+    def test_line_drawn_twice_is_one_row(self):
+        _, pg = page()
+        for k in range(20):                                          # every row again, 0.006 pt and 0.2 pt off (stroke 0.3)
+            for off in (0.006, 0.2):
+                pg.draw_line((X0, Y0 + PR / 2 + k * PR + off), (X0 + 10 * K, Y0 + PR / 2 + k * PR + off), color=(0.5, 0.5, 0.5), width=0.3)
+        m = M.measure(M.hatch_families(pg)[0], view(OPEN))
+        self.assertAlmostEqual(m["sf_rows"], 50, delta=0.5)
+
+    def test_overlap_and_union(self):
+        self.assertFalse(M.overlap({"X": [None, 5.0]}, {"X": [5.0, None]}))         # touching is not overlapping
+        self.assertTrue(M.overlap({"X": [None, 8.0]}, {"X": [2.0, None], "Y": [None, None]}))
+        self.assertFalse(M.overlap({"Y": [0.0, 1.0]}, {"Y": [2.0, 3.0]}))
+        self.assertEqual(M.union([(0, 4), (2, 6), (8, 9)]), 7)
+
+    def test_one_orientation_family(self):
+        lines = [(X0 + PC / 2 + k * PC, Y0, Y0 + 5 * K) for k in range(20)]
+        m = M.measure({"width": 0.3, "pitch": {"h": None, "v": PC}, "lines": {"h": [], "v": lines}}, view(OPEN))
+        self.assertEqual((m["orient"], m["sf_cols"]), ("v", None))
+        self.assertAlmostEqual(m["sf_rows"], 50, delta=0.5)
+
+
+class Gates(unittest.TestCase):
+    def test_duplicate_id_and_unknown_category(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "misc"))
+            json.dump({"items": [ITEM]}, open(os.path.join(d, "misc", "a.json"), "w"))
+            json.dump({"items": [ITEM, dict(ITEM, id="G2", category="widget")]}, open(os.path.join(d, "misc", "b.json"), "w"))
+            _, problems = M.load(d, {"L1"})
+            self.assertTrue(any("G1: duplicate id" in p for p in problems), problems)
+            self.assertTrue(any("G2: unknown category 'widget'" in p for p in problems), problems)
+            os.remove(os.path.join(d, "misc", "b.json"))
+            self.assertEqual(M.load(d, {"L1"})[1], [])
+
+    def test_prelist_gates(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "misc"))
+            readers = [{"reader": "g", "claims": [{"id": "H1-0", "item": "G1"}], "items": [ITEM],
+                        "not_present": [{"category": c, "where_looked": "all"} for c in M.CATEGORIES if c != "ladder"]}]
+            self.assertIsNone(M.prelist_gates(d, readers))           # skipped without misc/prelist.json
+            json.dump([{"id": "H1-0"}, {"id": "K2-0"}], open(os.path.join(d, "misc", "prelist.json"), "w"))
+            self.assertEqual(M.prelist_gates(d, readers), ["pre-list id K2-0 claimed 0 times", "category ladder: no rows and no not_present row"])
+            readers[0]["claims"] = [{"id": "H1-0", "item": "G9"}, {"id": "K2-0", "item": None}]
+            self.assertEqual(M.prelist_gates(d, readers)[:2], ["claim H1-0 names item 'G9', which no reader lists",
+                                                               "item G1 uses H1-0, which is claimed by 'G9'"])
+
+    def test_count_hatch_reuse_and_assumed_rows(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "misc"))
+            json.dump({"assumed": [{"value": 1}], "items": [dict(ITEM, count=0), dict(ITEM, id="G2", count="3"), dict(ITEM, id="G3", count=True)]},
+                      open(os.path.join(d, "misc", "a.json"), "w"))
+            p = M.load(d, {"L1"})[1]
+            self.assertTrue(any("needs name and value" in x for x in p), p)
+            self.assertEqual(sum("not a whole number" in x for x in p), 3, p)
+            self.assertEqual(sum("H1-0 already measured for item G1" in x for x in p), 2, p)
+
+
+class Grating(unittest.TestCase):
+    def test_lb_sf_from_bars(self):
+        self.assertEqual(M.bar("1 1/2 x 3/16 @ 1 3/16"), (1.5, 0.1875, 1.1875))
+        self.assertEqual(M.bar('1-1/2" x 3/16" @ 1-3/16" o.c.'), (1.5, 0.1875, 1.1875))
+        for bad in ("1 x 1/4", "1 x 1/4 x 2 @ 1", "1 x 1/4 @ 0", "1/4 x 1 sq @ 4"):
+            self.assertRaises(ValueError, M.bar, bad)
+        self.assertAlmostEqual(M.lb_sf("1 x 1/4 @ 1", "1/4 sq @ 4"), 12 * 0.25 * 3.4032 + 3 * 0.0625 * 3.4032, places=6)
+
+    def test_build(self):
+        with tempfile.TemporaryDirectory() as d:
+            write_set(d, [ITEM], misc_assumed={"CROSS": "1/4 sq @ 2"})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                M.main(d)
+            self.assertIn("pre-list gates skipped", out.getvalue())
+            J = lambda n: json.load(open(os.path.join(d, "data", n)))
+            row = J("misc_estimate.json")[0]
+            self.assertEqual((row["tab"], row["sf"], row["supply"]), ("Grating", 50, "sub"))
+            self.assertAlmostEqual(row["lb_sf"], round(M.lb_sf("1 x 1/4 @ 1", "1/4 sq @ 2"), 2))
+            self.assertIn("assumed CROSS = 1/4 sq @ 2 (config misc_assumed)", row["flag"])
+            self.assertEqual(J("misc_members.json"), [])
+            self.assertEqual(J("misc_questions.json")["assumed"][0]["users"], ["G1"])
+            mesh = J("misc_meshes.json")
+            self.assertEqual((len(mesh), mesh[0]["layer"]), (1, "misc"))
+            z = {round(c / 0.3048, 3) for c in mesh[0]["verts"][2::3]}
+            self.assertEqual(z, {10.0, round(10 + 1 / 12, 3)})       # T/steel up by the 1 in bar depth
+
+    def test_build_flags_questions_and_every_item_problem(self):
+        embed = {"id": "E1", "category": "rail", "shape": "none", "supply": "SSE", "design": "drawn", "basis": "printed", "source": "s"}
+        skew = lambda pg: pg.draw_line((200, 200), (260, 260), color=(0.5, 0.5, 0.5), width=0.3)
+        with tempfile.TemporaryDirectory() as d:
+            write_set(d, [dict(ITEM, count=3), embed], draw=skew)
+            with contextlib.redirect_stdout(io.StringIO()):
+                M.main(d)
+            J = lambda n: json.load(open(os.path.join(d, "data", n)))
+            row, q = J("misc_estimate.json")[0], J("misc_questions.json")
+            self.assertEqual((row["sf"], len(J("misc_meshes.json"))), (150, 1))
+            self.assertIn("count 3: drawn once", row["flag"])
+            self.assertEqual([(x["item"], "not counted as hatch" in x["question"]) for x in q["questions"]], [("G1", True)])
+            self.assertEqual(q["not_built"], [{"id": "E1", "category": "rail"}])          # rails: a later step
+            write_set(d, [dict(ITEM, hatch_ids=["H1-5"]), dict(ITEM, id="G2", hatch_ids=["H1-6"])])
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                M.main(d)
+            self.assertIn("G1: H1-5 is not a hatch family", out.getvalue())
+            self.assertIn("G2: H1-6 is not a hatch family", out.getvalue())
+
+    def test_by_others_is_note_only_and_not_drawn(self):
+        with tempfile.TemporaryDirectory() as d:
+            write_set(d, [dict(ITEM, supply="by others")])
+            with contextlib.redirect_stdout(io.StringIO()):
+                M.main(d)
+            row = json.load(open(os.path.join(d, "data", "misc_estimate.json")))[0]
+            self.assertEqual((row["tab"], row["unit"], row["qty"], "lb_sf" in row), ("Note Only", "SF", 50, False))
+            self.assertEqual(json.load(open(os.path.join(d, "data", "misc_meshes.json"))), [])
+
+    def test_build_refuses_bad_readers_and_removes_old_outputs(self):
+        sheet = lambda view, region, box: {"page": 1, "view": view, "sheet_box_pt": box, "transform": {"X_ft": AX, "Y_ft": AY},
+                                           "owned_region_ft": region}
+        cases = {"widget": ([ITEM, dict(ITEM, id="G2", category="widget")], None),
+                 "overlapping areas": ([ITEM], [sheet("a", {"X": [None, 8.0]}, [0, 0, 400, 400]), sheet("b", {"X": [2.0, None]}, [0, 0, 400, 400])]),
+                 "0 sf measured": ([ITEM], [sheet(None, None, None)]),
+                 "without a transform": ([ITEM], [sheet("1", OPEN, [0, 0, 400, 200]), {"page": 1, "view": "2", "sheet_box_pt": [0, 200, 400, 400]}])}
+        for why, (items, sheets) in cases.items():
+            with tempfile.TemporaryDirectory() as d:
+                write_set(d, [ITEM])
+                with contextlib.redirect_stdout(io.StringIO()):
+                    M.main(d)                                            # a good run first: its outputs must not survive
+                write_set(d, items, sheets=sheets)
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out), self.assertRaises(SystemExit) as e:
+                    M.main(d)
+                self.assertEqual(e.exception.code, 1)
+                self.assertIn(why, out.getvalue())
+                self.assertEqual(os.listdir(os.path.join(d, "data")), [])
+        with tempfile.TemporaryDirectory() as d:                         # a crash too: outputs go before anything is read
+            write_set(d, [ITEM])
+            with contextlib.redirect_stdout(io.StringIO()):
+                M.main(d)
+            open(os.path.join(d, "misc", "z.json"), "w").write("{not json")
+            with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(ValueError):
+                M.main(d)
+            self.assertEqual(os.listdir(os.path.join(d, "data")), [])
+
+    def test_two_pages_owning_one_area_on_one_level(self):
+        with tempfile.TemporaryDirectory() as d:
+            sheets = [{"page": p, "view": None, "transform": {"X_ft": AX, "Y_ft": AY}, "owned_region_ft": OPEN} for p in (1, 2)]
+            items = [ITEM, dict(ITEM, id="G2", hatch_ids=["H2-0"])]
+            write_set(d, items, sheets=sheets)
+            doc = fitz.open(os.path.join(d, "plan.pdf"))
+            doc.fullcopy_page(0)                                         # page 2 draws the same hatch at the same place
+            doc.save(os.path.join(d, "plan2.pdf"))
+            conf = json.load(open(os.path.join(d, "config.json")))
+            json.dump(dict(conf, pdf=os.path.join(d, "plan2.pdf")), open(os.path.join(d, "config.json"), "w"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                M.main(d)
+            self.assertIn("p1 view None (G1) and p2 view None (G2) own overlapping areas on L1", out.getvalue())
+            json.dump({"levels": [{"name": "L1", "tos_steel_ft": 10.0}, {"name": "L2", "tos_steel_ft": 20.0}]},
+                      open(os.path.join(d, "skel", "levels.json"), "w"))
+            r = json.load(open(os.path.join(d, "misc", "g.json")))
+            r["items"][1]["levels"] = ["L2"]                             # another level may overlap in plan
+            json.dump(r, open(os.path.join(d, "misc", "g.json"), "w"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                M.main(d)
+            self.assertEqual([e["sf"] for e in json.load(open(os.path.join(d, "data", "misc_estimate.json")))], [50, 50])
+
+
+# ---------- core ----------
+SHAPES = {"W8X10": {"type": "W", "kind": "I", "d": 7.89, "bf": 3.94, "tw": 0.17, "tf": 0.205},
+          "L3X3X1/4": {"type": "L", "kind": "L", "d": 3.0, "bf": 3.0, "tw": 0.25, "tf": 0.25}}
+PLF = {"W8X10": 10.0, "L3X3X1/4": 4.9}
+CORE = {"category": "other", "part": "beam", "size": "W8X10", "shape": "line", "space": "ft", "levels": ["L1"], "count": 1,
+        "supply": "SSE", "design": "drawn", "basis": "printed", "source": "synthetic"}
+
+
+def core_set(d, readers, frame=()):
+    """A set with levels L1 (10 ft) and L2 (20 ft), the synthetic plan transform and the given reader files."""
+    write_set(d, [])
+    os.remove(os.path.join(d, "misc", "g.json"))
+    json.dump({"levels": [{"name": "L1", "tos_steel_ft": 10.0}, {"name": "L2", "tos_steel_ft": 20.0}, {"name": "UPPER", "tos_steel_ft": None}]},
+              open(os.path.join(d, "skel", "levels.json"), "w"))
+    json.dump(list(frame), open(os.path.join(d, "data", "model_members.json"), "w"))
+    for name, items in readers.items():
+        json.dump({"reader": name, "items": items, "assumed": [{"name": "GIRTH", "value": 8.0, "unit": "in", "basis": "test"}],
+                   "not_present": [{"category": "ladder", "where_looked": "all sheets"}]}, open(os.path.join(d, "misc", f"{name}.json"), "w"))
+
+
+def run(d):
+    orig = M.tables
+    M.tables = lambda: (SHAPES, PLF)                      # manuals/ is not in the repo: sections inline
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            M.main(d)
+    finally:
+        M.tables = orig
+    return {n: json.load(open(os.path.join(d, "data", f"misc_{n}.json"))) for n in ("estimate", "members", "meshes", "questions")}
+
+
+class Core(unittest.TestCase):
+    def test_plan_pt_to_ft_per_level_with_dz(self):
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {})
+            S = M.assemble.Set(d)
+            it = dict(CORE, space="plan_pt", page=1, pts=[[X0, Y0 + 5 * K], [X0 + 10 * K, Y0]], levels=["L1", "L2"], dz_ft=[0.0, -0.5])
+            ps = M.pieces(S, it)
+            self.assertEqual([lv for lv, _ in ps], ["L1", "L2"])
+            for (lv, pts), z in zip(ps, (10.0, 20.0)):       # plan (60, 120) -> (0, 0); (180, 60) -> (10, 5)
+                self.assertEqual([[round(c, 6) for c in p] for p in pts], [[0.0, 0.0, z], [10.0, 5.0, z - 0.5]])
+            self.assertEqual(M.pieces(S, dict(it, levels=["UPPER"]))[0][1][0][2], None)     # null T/steel: level not given
+            self.assertRaises(ValueError, M.pieces, S, dict(it, page=2))                      # no transform on that page
+            self.assertEqual(len(M.pieces(S, dict(it, view="7"))), 2)                         # the only view has no label
+            S.views[1][0]["view"] = "1"
+            self.assertRaises(ValueError, M.pieces, S, dict(it, view="7"))                    # it has another label
+
+    def test_bins_checksum_and_routing(self):
+        frame = [{"name": "F1", "size": "W8X10", "p0": [0, 20, 10], "p1": [30, 20, 10]}]
+        a = [dict(CORE, id="M1", pts=[[0, 0, 10], [10, 0, 10]]),                             # member
+             dict(CORE, id="Q1", shape="none", count=4, dims={"len_in": 24}),                 # quantity, 4 x 2 ft
+             dict(CORE, id="Q2", count=3, pts=[[0, 40, 10], [6, 40, 10]]),                   # 3 pieces of a 6 ft line
+             dict(CORE, id="R1", size="not given", pts=[[0, 5, 10], [10, 5, 10]]),            # rfi: size
+             dict(CORE, id="R2", levels=["UPPER"], pts=[[0, 8], [10, 8]]),                    # rfi: level
+             dict(CORE, id="I1", pts=[[5, 20.4, 10.2], [12, 20, 10]]),                        # on F1
+             dict(CORE, id="B1", supply="by others", pts=[[0, 30, 10], [10, 30, 10]]),        # Note Only, not drawn
+             dict(CORE, id="S1", category="embed", part="headed studs", size='3/4" x 6"', shape="none", count=12),
+             dict(CORE, id="P1", category="embed", part="washer plate on anchor rods", size="PL1/2", shape="point", pts=[[3, 3, 0]],
+                  dims={"t_in": 0.5, "w_in": 8, "len_in": 12}),
+             dict(CORE, id="T1", category="rail", pts=[[0, 0, 10], [5, 0, 10]])]              # not built this round
+        b = [dict(CORE, id="D1", pts=[[10.3, 0.2, 10.4], [0, 0, 10]])]                        # M1 again, other reader
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": a, "b": b}, frame)
+            out = run(d)
+        q, est = out["questions"], {e["id"]: e for e in out["estimate"]}
+        self.assertEqual(q["bins"], {"members": 1, "quantities": 5, "rfi": 2, "in_model": 1, "duplicates": 1, "not_built": 1, "items": 11})
+        self.assertEqual((q["duplicates"], q["in_model"]), ([{"id": "D1", "same_as": "M1"}], [{"id": "I1", "model_member": "F1"}]))
+        self.assertEqual([r["id"] for r in q["rfi"]], ["R1", "R2"])
+        self.assertIn("UPPER: no T/steel", q["rfi"][1]["question"])
+        self.assertEqual((est["M1"]["tab"], est["M1"]["lb_ft"], est["M1"]["total_lb"]), ("Manual Entry", 10.0, 100.0))
+        self.assertEqual((est["Q1"]["qty"], est["Q1"]["length_ft"], est["Q1"]["total_lb"]), (4, 2.0, 80.0))
+        self.assertIn("count from the reader, not checked against the frame", est["Q1"]["flag"])     # the frame has W8X10
+        self.assertNotIn("not checked against the frame", est["S1"]["flag"] or "")                   # no stud in the frame
+        self.assertEqual((est["Q2"]["qty"], est["Q2"]["length_ft"], est["Q2"]["total_lb"]), (3, 6.0, 180.0))
+        self.assertEqual((est["B1"]["tab"], est["B1"]["qty"], "total_lb" in est["B1"]), ("Note Only", 1, False))
+        self.assertEqual((est["S1"]["tab"], est["S1"]["dia_len"], est["S1"]["qty"]), ("Bolts & Studs", '3/4" x 6"', 12))
+        self.assertEqual((est["P1"]["tab"], est["P1"]["total_lb"]), ("Plate", round(0.5 * 8 * 12 * 0.2836, 1)))
+        self.assertEqual(est["not present: ladder"]["tab"], "Note Only")
+        self.assertEqual([m["name"] for m in out["members"]], ["M1"])                         # by others, rfi, in_model: not drawn
+        self.assertEqual([(m["name"], m["layer"]) for m in out["meshes"]], [("M1", "misc")])
+
+    def test_bent_plate_weight_from_assumed_girth(self):
+        it = dict(CORE, id="BP1", category="bent_plate", part="edge plate", size="PL1/4", pts=[[0, 0, 10], [20, 0, 10]],
+                  dims={"girth_in": "GIRTH"})
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [it, dict(it, id="BP2", dims={}, pts=[[0, 9, 10], [20, 9, 10]])]})
+            out = run(d)
+        e, m = out["estimate"][0], out["members"][0]
+        each = 0.25 * 8.0 * 240 * 0.2836                                                      # t x girth x len x 0.2836
+        self.assertEqual((e["tab"], e["t_in"], e["w_in"], e["len_in"]), ("Bent Plate", 0.25, 8.0, 240.0))
+        self.assertEqual((e["lbs_each"], e["total_lbs"], m["weight_lb"]), (round(each, 1), round(each, 1), round(each, 1)))
+        self.assertIn("assumed GIRTH = 8.0", e["flag"])
+        self.assertTrue(e["estimated"])
+        self.assertEqual(out["questions"]["assumed"][0]["users"], ["BP1"])
+        self.assertEqual(out["questions"]["rfi"][0]["id"], "BP2")                              # no girth: not guessed
+        self.assertEqual(len(out["meshes"][0]["faces"]), 6)                                    # one plate box
+
+    def test_in_model_collinear_inside_a_longer_member(self):
+        col = {"name": "C1", "size": "W8X10", "p0": [0, 0, 0], "p1": [0, 0, 40]}
+        self.assertTrue(M.on_member([0.3, 0, 10], [0, 0.2, 20], col))                         # a storey post inside
+        self.assertTrue(M.on_member([0, 0, -0.8], [0, 0, 5], col))                             # ends within 1 ft past
+        self.assertFalse(M.on_member([1.5, 0, 10], [1.5, 0, 20], col))                         # 1.5 ft off the line
+        self.assertFalse(M.on_member([0, 0, 35], [0, 0, 45], col))                             # runs past the span
+        self.assertFalse(M.on_member([0.9, 0, 10], [-0.9, 0, 10], col))                        # square across it
+        frame = [{"name": "F1", "size": "W8X10", "p0": [0, 0, 10], "p1": [30, 0, 10]}]
+        it = dict(CORE, id="X1", space="plan_pt", page=1, levels=["L1", "L2"], pts=[[X0 + 5 * K, Y0 + 5 * K], [X0 + 10 * K, Y0 + 5 * K]])
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [it]}, frame)
+            out = run(d)
+        self.assertEqual([m["name"] for m in out["members"]], ["X1 L2"])                       # L1 is in the frame
+        self.assertEqual(out["estimate"][0]["qty"], 1)
+        self.assertIn("L1 already in the model (F1): not added", out["estimate"][0]["flag"])
+        with tempfile.TemporaryDirectory() as d:                                                # count 2: F1 is one of them
+            core_set(d, {"a": [dict(CORE, id="K1", count=2, pts=[[5, 0, 10], [15, 0, 10]])]}, frame)
+            e = run(d)["estimate"][0]
+        self.assertEqual((e["qty"], e["total_lb"], e["flag"]), (1, 100.0, "L1 already in the model (F1): 1 of 2 not added"))
+
+    def test_duplicates_collapse_across_readers_only(self):
+        it = dict(CORE, id="A1", pts=[[0, 0, 10], [10, 0, 10]])
+        b = [dict(it, id="B1", size="w8x10", pts=[[10.5, 0, 10], [0.4, 0.3, 10.5]]),           # reversed, within 1 ft
+             dict(it, id="B2", pts=[[0, 0, 12], [10, 0, 12]]),                                  # 2 ft higher: another piece
+             dict(it, id="B3", size="L3X3X1/4")]                                                # another size
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [it, dict(it, id="A2")], "b": b})
+            q = run(d)["questions"]
+        self.assertEqual(q["duplicates"], [{"id": "B1", "same_as": "A1"}])                     # A2: same reader, kept
+        self.assertEqual(q["bins"]["members"], 4)
+        for bad, why in ((dict(it, pts=[[0, 0, 10], [0, 0, 10]]), "A1: a segment of zero length"),
+                         (dict(it, dz_ft="1"), "A1: dz_ft and a third coordinate must be numbers"),
+                         (dict(it, levels=["L1", "L1"], pts=[[0, 0], [10, 0]]), "A1: a level listed twice"),
+                         (dict(it, space="plan_pt", page="1"), "A1: plan_pt needs page as a whole number"),
+                         (dict(it, category="bent_plate", size="PL1/4", dims={"girth_in": "GIRTH_IN"}),
+                          "A1: dims girth_in 'GIRTH_IN' names no assumed constant")):
+            with tempfile.TemporaryDirectory() as d:
+                core_set(d, {"a": [bad]})
+                with self.assertRaises(SystemExit), unittest.mock.patch.object(M, "tables", lambda: (SHAPES, PLF)), \
+                        contextlib.redirect_stdout(io.StringIO()) as out:
+                    M.main(d)
+                self.assertIn(why, out.getvalue())
+
+    def test_duplicates_per_piece_and_disagreement(self):
+        a = [dict(CORE, id="A1", levels=["L1", "L2"], pts=[[0, 0], [10, 0]]),
+             dict(CORE, id="A2", pts=[[0, 20], [10, 20]]),
+             dict(CORE, id="L9", category="ladder", shape="none")]
+        b = [dict(CORE, id="B1", supply="not stated", pts=[[0, 0], [10, 0]]),                 # A1 at L1: not stated loses nothing
+             dict(CORE, id="B2", levels=["L1", "L2"], pts=[[0, 20], [10, 20]])]                # A2 at L1, new at L2
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": a, "b": b})
+            out = run(d)
+        self.assertEqual(out["questions"]["duplicates"], [{"id": "B1", "same_as": "A1"}])
+        self.assertEqual([m["name"] for m in out["members"]], ["A1 L1", "A1 L2", "A2", "B2 L2"])
+        self.assertIn("L1 already listed as A2 (a): not added", {e["id"]: e for e in out["estimate"]}["B2"]["flag"])
+        self.assertFalse(any(e["id"] == "not present: ladder" for e in out["estimate"]))      # a reader lists a ladder
+        for mine, other, why in (("SSE", {"supply": "by others"}, "('by others', 'drawn', 1) vs ('SSE', 'drawn', 1)"),
+                                 ("SSE", {"count": 3}, "('SSE', 'drawn', 3) vs ('SSE', 'drawn', 1)"),
+                                 ("SSE", {"design": "delegated"}, "('SSE', 'delegated', 1) vs ('SSE', 'drawn', 1)")):
+            with tempfile.TemporaryDirectory() as d:
+                core_set(d, {"a": [dict(CORE, id="A1", supply=mine, pts=[[0, 0, 10], [10, 0, 10]])],
+                             "b": [dict(CORE, id="B1", pts=[[0, 0, 10], [10, 0, 10]], **other)]})
+                with self.assertRaises(SystemExit), unittest.mock.patch.object(M, "tables", lambda: (SHAPES, PLF)), \
+                        contextlib.redirect_stdout(io.StringIO()) as o:
+                    M.main(d)
+                self.assertIn(f"B1 (b) repeats A1 (a) but disagrees: supply, design, count {why}", o.getvalue())
+        with tempfile.TemporaryDirectory() as d:                                                # file order does not matter:
+            core_set(d, {"a": [dict(CORE, id="A1", supply="not stated", pts=[[0, 0, 10], [10, 0, 10]])],   # the stated row is kept
+                         "b": [dict(CORE, id="B1", pts=[[0, 0, 10], [10, 0, 10]])]})
+            out = run(d)
+        self.assertEqual((out["questions"]["duplicates"], [m["supply"] for m in out["members"]]), ([{"id": "A1", "same_as": "B1"}], ["SSE"]))
+
+    def test_reader_names_are_unique(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "misc"))
+            for f in ("a", "b"):
+                json.dump({"reader": "edges", "items": []}, open(os.path.join(d, "misc", f"{f}.json"), "w"))
+            self.assertEqual(M.load(d, {"L1"})[1], ["b.json: reader name 'edges' used by another file"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,9 +1,10 @@
 """Steel model -> viewer JSON, shared by every drawing set (true sections from tools/build3d.py).
 
 Members go on the "frame" layer, connection plates (data/conn_meshes.json from tools/connections.py) on "connections",
-so the viewer can switch them separately. With connections the members come from data/model_members_display.json
-(trimmed to the support faces); without, from model_members.json (work point to work point). Display only: the set
-passes draw_as(size) -> an AISC designation for the section shape (metric sets, sizes missing from the table).
+misc steel (data/misc_meshes.json from tools/misc_steel.py, when present) on "misc", so the viewer can switch them
+separately. With connections the members come from data/model_members_display.json (trimmed to the support faces);
+without, from model_members.json (work point to work point). Display only: the set passes draw_as(size) -> an AISC
+designation for the section shape (metric sets, sizes missing from the table).
 """
 import json
 import os
@@ -12,7 +13,7 @@ import sys
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 VIEWER = os.path.join(TOOLS, "..", "experiments", "18_Steel_Takeoff", "_ss", "viewer3d")
 
-LAYERS = ["frame", "cladding ext", "cladding int", "stairs", "roof", "floors", "foundations", "connections", "welds", "other"]
+LAYERS = ["frame", "cladding ext", "cladding int", "stairs", "roof", "floors", "foundations", "connections", "welds", "other", "misc"]
 
 
 def left_handed(set_dir):
@@ -46,8 +47,9 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
         v, f = build3d.member_mesh(dict(m, size=size), shapes)
         records.append(({"name": m["name"], "collection": m["collection"], "kind": "mesh",
                          "verts": [c for p in v for c in p], "faces": f}, "frame"))
-    if connections:
-        for r in json.load(open(os.path.join(set_dir, "data", "conn_meshes.json"))):
+    misc = os.path.join(set_dir, "data", "misc_meshes.json")      # tools/misc_steel.py, layer misc
+    for path in ([os.path.join(set_dir, "data", "conn_meshes.json")] if connections else []) + ([misc] if os.path.exists(misc) else []):
+        for r in json.load(open(path)):
             layer = r.pop("layer", "connections")                    # plates and bolts: connections; weld beads: welds
             if mirror:
                 v = r["verts"]
