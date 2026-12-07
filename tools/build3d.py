@@ -32,17 +32,32 @@ def load_shapes():
     return out
 
 
+def _mixed(v):
+    """A decimal size as the table writes it: '5.5' / '5.50' -> '5-1/2', '4.0' -> '4'; others unchanged."""
+    if "." not in v:
+        return v
+    w, _, f = v.partition(".")
+    f = f.rstrip("0")
+    if not f:
+        return w or "0"
+    fr = FRAC.get("0." + f)
+    return (f"{w}-{fr}" if w not in ("", "0") else fr) if fr else v
+
+
 def norm(size):
+    """A designation in the AISC table's spelling: no spaces, X for x; decimal outer sizes and walls of rectangular HSS and
+    angles as fractions (HSS5.5X5.5X0.375 -> HSS5-1/2X5-1/2X3/8, L4X4X.25 -> L4X4X1/4); round HSS with a decimal part in the
+    table's three-decimal form (HSS12.75X.375 -> HSS12.750X0.375). Metric names (HSS324X13) are left as they are."""
     s = re.sub(r"\s+", "", size.upper().replace("×", "X"))
-    m = re.match(r"(HSS[\d.]+X[\d.]+X)(0?\.\d+)$", s)
-    if m and FRAC.get(m.group(2).lstrip("0") if m.group(2).startswith("0") else m.group(2)) is None:
-        pass
+    m = re.match(r"HSS([\d./-]+)X([\d./-]+)X([\d./-]+)$", s)                      # rectangular: B X H X t
     if m:
-        dec = m.group(2) if m.group(2).startswith("0") else "0" + m.group(2)
-        s = m.group(1) + FRAC.get(dec, FRAC.get(dec.rstrip("0"), dec))
-    m = re.match(r"(L[\d.]+X[\d.]+X)(0\.\d+)$", s)
+        return "HSS" + "X".join(_mixed(g) for g in m.groups())
+    m = re.match(r"HSS(\d+(?:\.\d+)?)X(\d*\.\d+)$", s)                             # round: D X t, t decimal
     if m:
-        s = m.group(1) + FRAC.get(m.group(2), m.group(2))
+        return f"HSS{float(m.group(1)):.3f}X{float(m.group(2)):.3f}"
+    m = re.match(r"((?:2-?)?L)([\d./-]+)X([\d./-]+)X([\d./-]+)(.*)$", s)              # angles, single or paired
+    if m:
+        return m.group(1) + "X".join(_mixed(g) for g in m.groups()[1:4]) + m.group(5)
     return s
 
 

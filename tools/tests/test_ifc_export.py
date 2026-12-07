@@ -23,7 +23,7 @@ SHAPES = {"W12X19": S("W", "I", 12.2, 4.01, 0.235, 0.35, 19.0), "HSS6X6X3/8": S(
           "C10X15.3": S("C", "I", 10.0, 2.6, 0.24, 0.436, 15.3), "L4X4X1/2": S("L", "angle", 4.0, 4.0, 0.5, 0.5, 12.8),
           "WT6X20": S("WT", "tee", 5.97, 8.01, 0.295, 0.515, 20.0), "L5X3X1/2": S("L", "angle", 5.0, 3.0, 0.5, 0.5, 12.8),
           "2L5X3X1/2X3/8LLBB": S("2L", "angle", 5.0, 3.0, 0.5, 0.5, 25.6),
-          "HSS6.625X.280": S("HSS", "round", 6.63, 6.63, 0.26, 0.26, 19.0), "HSS8X2X1/2": S("HSS", "box", 8.0, 2.0, 0.465, 0.465, 28.43)}
+          "HSS6.625X0.280": S("HSS", "round", 6.63, 6.63, 0.26, 0.26, 19.0), "HSS8X2X1/2": S("HSS", "box", 8.0, 2.0, 0.465, 0.465, 28.43)}
 M = lambda name, kind, size, p0, p1, level=None, **kw: dict(name=name, kind=kind, size=size, p0=p0, p1=p1, level=level,
                                                             collection="c", src={"sheet": "S1", "id": name}, flags=[], **kw)
 MEMBERS = [M("B1", "beam", "W12X19", [0, 0, 10], [20, 0, 10], "L1", cope={"a": [2, 0]}),
