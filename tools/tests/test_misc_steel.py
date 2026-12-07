@@ -177,7 +177,7 @@ class Grating(unittest.TestCase):
             self.assertEqual(z, {10.0, round(10 + 1 / 12, 3)})       # T/steel up by the 1 in bar depth
 
     def test_build_flags_questions_and_every_item_problem(self):
-        embed = {"id": "E1", "category": "rail", "shape": "none", "supply": "SSE", "design": "drawn", "basis": "printed", "source": "s"}
+        embed = {"id": "E1", "category": "stair", "shape": "none", "supply": "SSE", "design": "drawn", "basis": "printed", "source": "s"}
         skew = lambda pg: pg.draw_line((200, 200), (260, 260), color=(0.5, 0.5, 0.5), width=0.3)
         with tempfile.TemporaryDirectory() as d:
             write_set(d, [dict(ITEM, count=3), embed], draw=skew)
@@ -188,7 +188,7 @@ class Grating(unittest.TestCase):
             self.assertEqual((row["sf"], len(J("misc_meshes.json"))), (150, 1))
             self.assertIn("count 3: drawn once", row["flag"])
             self.assertEqual([(x["item"], "not counted as hatch" in x["question"]) for x in q["questions"]], [("G1", True)])
-            self.assertEqual(q["not_built"], [{"id": "E1", "category": "rail"}])          # rails: a later step
+            self.assertEqual(q["not_built"], [{"id": "E1", "category": "stair"}])         # stairs: a later step
             write_set(d, [dict(ITEM, hatch_ids=["H1-5"]), dict(ITEM, id="G2", hatch_ids=["H1-6"])])
             out = io.StringIO()
             with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
@@ -259,8 +259,9 @@ class Grating(unittest.TestCase):
 
 # ---------- core ----------
 SHAPES = {"W8X10": {"type": "W", "kind": "I", "d": 7.89, "bf": 3.94, "tw": 0.17, "tf": 0.205},
-          "L3X3X1/4": {"type": "L", "kind": "L", "d": 3.0, "bf": 3.0, "tw": 0.25, "tf": 0.25}}
-PLF = {"W8X10": 10.0, "L3X3X1/4": 4.9}
+          "L3X3X1/4": {"type": "L", "kind": "L", "d": 3.0, "bf": 3.0, "tw": 0.25, "tf": 0.25},
+          "PIPE1-1/2STD": {"type": "PIPE", "kind": "round", "d": 1.9, "bf": 1.9, "tw": 0.145, "tf": 0.145}}
+PLF = {"W8X10": 10.0, "L3X3X1/4": 4.9, "PIPE1-1/2STD": 2.72}
 CORE = {"category": "other", "part": "beam", "size": "W8X10", "shape": "line", "space": "ft", "levels": ["L1"], "count": 1,
         "supply": "SSE", "design": "drawn", "basis": "printed", "source": "synthetic"}
 
@@ -316,7 +317,7 @@ class Core(unittest.TestCase):
              dict(CORE, id="S1", category="embed", part="headed studs", size='3/4" x 6"', shape="none", count=12),
              dict(CORE, id="P1", category="embed", part="washer plate on anchor rods", size="PL1/2", shape="point", pts=[[3, 3, 0]],
                   dims={"t_in": 0.5, "w_in": 8, "len_in": 12}),
-             dict(CORE, id="T1", category="rail", pts=[[0, 0, 10], [5, 0, 10]])]              # not built this round
+             dict(CORE, id="T1", category="stair", pts=[[0, 0, 10], [5, 0, 10]])]             # not built this round
         b = [dict(CORE, id="D1", pts=[[10.3, 0.2, 10.4], [0, 0, 10]])]                        # M1 again, other reader
         with tempfile.TemporaryDirectory() as d:
             core_set(d, {"a": a, "b": b}, frame)
@@ -529,6 +530,94 @@ class Elevations(unittest.TestCase):
                                                     "e.json elevation E2: datums needs 1+ {y_pt, z_ft} (z_ft the printed height)",
                                                     "e.json item E1: elev_pt view 'E9' not in the reader's elevations",
                                                     "e.json item E1: elev_pt takes Z from its view's datums, not dz_ft"])
+
+
+RAIL = {"category": "rail", "part": "guard", "size": "PIPE", "shape": "polyline", "space": "ft", "count": 1, "supply": "SSE",
+        "design": "drawn", "basis": "scaled", "source": "synthetic", "dims": {"height_in": 42, "post_in": 48}}
+
+
+class Rails(unittest.TestCase):
+    def rails_run(self, items):
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {})
+            json.dump({"reader": "r", "items": items, "assumed": [{"name": "PIPE", "value": "PIPE1-1/2STD", "unit": "size", "basis": "test"},
+                                                                  {"name": "BAR", "value": "1/2 sq", "unit": "in", "basis": "test"}]},
+                      open(os.path.join(d, "misc", "r.json"), "w"))
+            return run(d)
+
+    def test_plan_rail_on_two_levels_by_others_and_rfi(self):
+        out = self.rails_run([dict(RAIL, id="R1", space="plan_pt", page=1, pts=[[X0, Y0 + 5 * K], [X0 + 10 * K, Y0 + 5 * K]],
+                                   levels=["L1", "L2"], dz_ft=0.0, dims=dict(RAIL["dims"], picket_in=4, picket="BAR")),
+                              dict(RAIL, id="B1", supply="by others", pts=[[0, 20, 10], [10, 20, 10]]),
+                              dict(RAIL, id="N1", pts=[[0, 30, 10], [10, 30, 10]], dims={"post_in": 48})])
+        est, q = {e["id"]: e for e in out["estimate"]}, out["questions"]
+        r1 = est["R1"]
+        self.assertEqual((r1["tab"], r1["pipe_size"], r1["unit"], r1["lf"], r1["lines"], r1["posts"], r1["pickets"]),
+                         ("Rail", "PIPE1-1/2STD", "lf", 20.0, 2, 8, 58))            # two 10 ft runs at L1 and L2
+        self.assertEqual(r1["lb"], 2 * round((20 + 4 * 3.5) * 2.72 + 29 * 36.5 / 12 * 0.25 * 12 * M.LB_IN3, 1))   # rounded per run
+        self.assertIn("assumed PIPE = PIPE1-1/2STD (reader r)", r1["flag"])
+        self.assertEqual(sorted(m["name"] for m in out["meshes"]), ["R1 #0", "R1 #1"])  # by others: measured, not drawn
+        self.assertEqual((est["B1"]["tab"], est["B1"]["lf"], est["B1"]["lb"] > 0), ("Note Only", 10.0, True))
+        self.assertEqual([(r["id"], r["question"]) for r in q["rfi"]], [("N1", "guard PIPE1-1/2STD: height_in not given")])
+        self.assertEqual(out["members"], [])                                         # rails are assemblies, not members
+
+    def test_wall_handrail_brackets_go_to_the_named_side(self):
+        for side, sign in (("left", 1), ("right", -1)):
+            out = self.rails_run([dict(RAIL, id="W1", part="wall handrail", pts=[[0, 0, 10], [10, 0, 10]],
+                                       dims={"height_in": 36, "post_in": 48, "wall": side})])
+            ys = [c / 0.3048 for c in out["meshes"][0]["verts"][1::3]]
+            self.assertGreater(max(sign * y for y in ys), 0.1)                       # brackets reach back to the wall
+            self.assertGreater(min(sign * y for y in ys), -0.1)                      # nothing past the rail on the open side
+        out = self.rails_run([dict(RAIL, id="W2", part="wall handrail", pts=[[0, 0, 10], [10, 0, 10]], dims={"height_in": 36, "post_in": 48})])
+        self.assertEqual(out["questions"]["rfi"][0]["question"], "wall handrail PIPE1-1/2STD: wall side (left or right) not given")
+
+    def test_quantity_rails_with_no_level_count_and_stated_lines(self):
+        out = self.rails_run([dict(RAIL, id="B2", supply="by others", pts=[[0, 0], [10, 0]]),            # no level: in plan, no crash
+                              dict(RAIL, id="C3", count=3, levels=["UPPER"], pts=[[0, 40], [10, 40]]),
+                              dict(RAIL, id="S1", pts=[[0, 50, 10], [10, 50, 10]], dims={"height_in": '42"', "post_in": "48", "lines": 3})])
+        est = {e["id"]: e for e in out["estimate"]}
+        self.assertEqual((est["B2"]["lf"], est["C3"]["lf"], est["C3"]["posts"], est["C3"]["lb"]), (10.0, 30.0, 12, 3 * est["S1"]["lb"]))
+        self.assertEqual([m["name"] for m in out["meshes"]], ["S1"])                                    # only the drawn one
+        self.assertIn("reader states 3 lines; built 2 (guard)", est["S1"]["flag"])                      # strings parse as inches
+
+    def test_rail_gates_and_disagreeing_repeats(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "misc"))
+            json.dump({"reader": "r", "items": [dict(RAIL, id="W", part="Wall Handrail", pts=[[0, 0, 10], [1, 0, 10]])]},
+                      open(os.path.join(d, "misc", "r.json"), "w"))
+            self.assertEqual(M.load(d, {"L1"})[1], ["r.json item W: rail part 'Wall Handrail' not one of " + str(M.RAIL_PARTS)])
+        with tempfile.TemporaryDirectory() as d:                      # a not-built row may say VARIES for a rail-only dim
+            core_set(d, {"a": [dict(CORE, id="T1", category="stair", dims={"height_in": "VARIES"}, pts=[[0, 0, 10], [5, 0, 10]])]})
+            self.assertEqual(run(d)["questions"]["not_built"], [{"id": "T1", "category": "stair"}])
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [dict(RAIL, id="A1", size="PIPE1-1/2STD", pts=[[0, 0, 10], [10, 0, 10]])],
+                         "b": [dict(RAIL, id="B1", size="PIPE1-1/2STD", part="handrail", pts=[[0, 0, 10], [10, 0, 10]])]})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                M.main(d)
+            self.assertIn("repeats A1 (a) but disagrees", out.getvalue())
+
+    def test_a_size_may_name_an_assumed_constant(self):
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [dict(CORE, id="P1", category="embed", part="plate", size="EMB_PL", shape="point", pts=[[0, 0, 10]],
+                                    dims={"w_in": 8, "len_in": 12})]})
+            with open(os.path.join(d, "misc", "a.json")) as f:
+                r = json.load(f)
+            r["assumed"].append({"name": "EMB_PL", "value": "PL1/2", "unit": "size", "basis": "test"})
+            json.dump(r, open(os.path.join(d, "misc", "a.json"), "w"))
+            (e,) = [x for x in run(d)["estimate"] if x["id"] == "P1"]
+        self.assertEqual((e["tab"], e["size"], e["t_in"], e["total_lb"] > 0), ("Plate", "PL1/2", 0.5, True))
+        self.assertIn("assumed EMB_PL = PL1/2 (reader a)", e["flag"])
+
+    def test_picket_bar_weights(self):
+        f = []
+        self.assertAlmostEqual(M.rail_dims({"id": "x", "dims": {"picket_in": 4, "picket": "1/2 sq"}}, {}, f)["picket_lbft"], 0.8508, places=4)
+        self.assertAlmostEqual(M.rail_dims({"id": "x", "dims": {"picket_in": 4, "picket": '5/8" rd'}}, {}, f)["picket_lbft"], 1.0441, places=4)
+        self.assertEqual(M.rail_dims({"id": "x", "dims": {"height_in": 42, "post_in": 48, "picket_in": 4, "picket": "flat bar"}}, {}, f)["why"],
+                         "picket bar size (solid sq or rd) not given")
+        for s, want in (("1-1/4 square", 1.25 ** 2 * 12 * M.LB_IN3), ("1/2 sq tube", None), ("1/0 sq", None), ('.5" SQ BAR', 0.8508)):
+            got = M.rail_dims({"id": "x", "dims": {"picket_in": 4, "picket": s}}, {}, f)["picket_lbft"]
+            self.assertEqual(None if got is None else round(got, 4), None if want is None else round(want, 4), s)
 
 
 if __name__ == "__main__":

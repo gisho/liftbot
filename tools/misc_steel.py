@@ -1,7 +1,13 @@
 """Misc steel from the fixed misc reader schema (misc/<label>.json), so a set needs no per-set misc code.
 Built: grating (area re-measured from the plan hatch the reader cites, weight from the printed bar sizes) and the core:
-line, polyline, point and none items, in plan, frame ft or on an elevation. Stair, rail, ladder and deck rows and outlines
-wait for their own steps and are listed in not_built.
+line, polyline, point and none items, in plan, frame ft or on an elevation; rails (category rail, part guard | handrail |
+wall handrail | guard+handrail) through tools/rails.py. Stair, ladder and deck rows and outlines wait for their own steps
+and are listed in not_built.
+Rails: size is the pipe (lb/ft from Shapes.csv); dims height_in and post_in (posts, or wall brackets, in plan), picket_in
+and picket ('1/2 sq', '5/8 rd') when there are pickets, wall 'left' | 'right' (walking from the first point) on a wall
+handrail; any of them, and any item's size, may name an assumed constant. A drawn rail missing one is RFI; a
+by-others or count > 1 rail missing one keeps its LF and is listed in not_given. Rails are not member rows: a drawn
+rail is one mesh per run; a by-others or count > 1 rail is measured the same way, not drawn.
 
 Reads:
   config.json         pdf (hatch items only); optional misc_assumed {name: value} (the user's decision; overrides the
@@ -35,14 +41,16 @@ Bins (each core item in one; asserted items = bins + duplicates + not_built; gra
   in_model    every piece lies on a same-size frame member (parallel within PARALLEL_DEG, ends within
               NEAR_FT of its line and inside its span); a piece of a multi-level item that does is dropped
               and flagged, the rest are members
-  members     the rest: drawn, weighed
+  members     the rest: drawn, weighed (rails: drawn runs)
 Writes (never a frame file):
   data/misc_estimate.json   guide-tab rows {tab, id, category, size, unit, qty, length_ft, description, source, flag,
                             estimated, basis, consumes, supply, design} + Grating: type, lb_sf, sf, total_lb, areas
                             [{hatch_id, page, view, sf_rows, sf_cols}] (a view whose owned region is null or elsewhere adds
-                            0); Manual Entry: lb_ft, total_lb; Plate: t_in, w_in, len_in, total_lb; Bent Plate: t_in, w_in
-                            (girth), len_in, lbs_each, total_lbs; Bolts & Studs: dia_len, grade; Note Only: supply "by
-                            others" (quantity kept, not priced, not drawn) and one not_present row per category with no items
+                            0); Manual Entry: lb_ft, total_lb; Rail: unit lf, pipe_size, lines, lf, posts, pickets, lb;
+                            Plate: t_in, w_in, len_in, total_lb; Bent Plate: t_in, w_in (girth), len_in, lbs_each,
+                            total_lbs; Bolts & Studs: dia_len, grade; Note Only: supply "by others" (quantity kept, not
+                            priced, not drawn; a rail keeps its Rail fields) and one not_present row per category with no
+                            items
   data/misc_meshes.json     viewer records {name, collection, kind, layer "misc", verts (m), faces}
   data/misc_members.json    member rows {name, kind, size, p0, p1, level, collection "Misc/<category>", category, part,
                             supply, design, basis, src, flags, length_ft, weight_lb, plate {t_in, w_in} or null}
@@ -71,6 +79,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import assemble  # noqa: E402
 import build3d  # noqa: E402
 import connections  # noqa: E402
+import rails  # noqa: E402
 
 CATEGORIES = ("stair", "rail", "grating", "ladder", "canopy", "screenwall", "girt", "embed", "lintel", "deck", "bent_plate",
               "edge_angle", "other")
@@ -78,17 +87,21 @@ SHAPES = ("line", "polyline", "outline", "point", "hatch", "none")
 SPACES = ("plan_pt", "elev_pt", "ft")
 ENUMS = {"supply": ("SSE", "by others", "sub", "not stated"), "design": ("drawn", "delegated"),
          "basis": ("printed", "scaled", "inferred")}
-DIMS = {"girth_in", "t_in", "w_in", "len_in", "height_in", "lines", "infill", "going_in", "rise_in", "treads", "bar", "cross_bar"}
+DIMS = {"girth_in", "t_in", "w_in", "len_in", "height_in", "lines", "infill", "going_in", "rise_in", "treads", "bar", "cross_bar",
+        "post_in", "picket_in", "picket", "wall"}
 REQUIRED = ("id", "category", "shape", "supply", "design", "basis", "source")
 LB_IN3 = 0.2836          # steel, as the guide's plate weight
 MIN_LINES, NEIGHBOUR_SHARE, PITCH_TOL = 10, 0.9, 0.03   # a hatch: 10+ lines, 90 % with a line one pitch away (3 % of it)
 ROWS_VS_COLS = 0.01
 LEFT_SHARE = 0.002       # same-pen line length a view leaves out of the hatch, as a share of what it counted
 OUTPUTS = ("misc_estimate.json", "misc_meshes.json", "misc_members.json", "misc_questions.json")
-NOT_BUILT = ("stair", "rail", "ladder", "deck")     # their own steps: stairs, rails, ladders, deck
+NOT_BUILT = ("stair", "ladder", "deck")     # their own steps: stairs, ladders, deck
 NEAR_FT = 1.0            # one line: a duplicate across readers, or a piece already in the frame
 PARALLEL_DEG = 10.0      # a piece square across a frame member is not that member
-RESOLVED = ("girth_in", "t_in", "w_in", "len_in", "bar", "cross_bar")     # dims the builder reads; their names must be declared
+RAIL_DIMS = ("height_in", "post_in", "picket_in", "picket")
+RESOLVED = ("girth_in", "t_in", "w_in", "len_in", "bar", "cross_bar") + RAIL_DIMS   # dims the builder reads; a name there
+# must be a declared assumed constant (the rail ones on rail rows only: other categories do not read them yet)
+RAIL_PARTS = ("guard", "handrail", "wall handrail", "guard+handrail")
 NPTS = {"line": (2, 2), "polyline": (2, 10 ** 6), "point": (1, 1), "outline": (3, 10 ** 6)}
 ELEV_TOL = 0.15          # ft: an elevation's grid mark or datum off its fit
 # ponytail: Bolts & Studs is routed by the part's words; a dims key (dia_len, grade) is firmer once a reader gives studs.
@@ -138,6 +151,8 @@ def load(sd, level_names):
             if it.get("shape") not in SHAPES:
                 problems.append(f"{where}: unknown shape {it.get('shape')!r}")
             problems += [f"{where}: {k} {it.get(k)!r} not one of {v}" for k, v in ENUMS.items() if it.get(k) not in v]
+            if it.get("category") == "rail" and it.get("part") not in RAIL_PARTS:
+                problems.append(f"{where}: rail part {it.get('part')!r} not one of {RAIL_PARTS}")
             problems += [f"{where}: unknown dims key {k}" for k in set(it.get("dims") or {}) - DIMS]
             problems += [f"{where}: unknown level {lv}" for lv in it.get("levels") or [] if lv not in level_names]
             if len(set(it.get("levels") or [])) != len(it.get("levels") or []):
@@ -663,6 +678,8 @@ def tab_of(it):
         return "Note Only"
     if it["category"] == "bent_plate":
         return "Bent Plate"
+    if it["category"] == "rail":
+        return "Rail"
     if (it.get("size") or "").upper().startswith("PL"):     # a plate on anchor rods is still a plate
         return "Plate"
     return "Bolts & Studs" if STUDS.search(it.get("part") or "") else "Manual Entry"
@@ -701,6 +718,67 @@ def row(it, tab, size, n, total_ft, tw, lb_ft, flags, consumes):
     return r, miss
 
 
+def rail_dims(it, K, flags):
+    """A rail's dims (assumed names resolved): height_in, post_in, picket_in (none: no pickets; numbers or '42"'),
+    picket_lbft from a solid picket bar ('1/2 sq', '1-1/4 square', '5/8 rd'; a tube or pipe picket is not weighed), wall
+    (a wall handrail: 'left' or 'right' walking from the first point), and why: what stops it being weighed, or None."""
+    d = {k: dim(it, k, K, flags) for k in ("height_in", "post_in", "picket_in", "picket", "wall")}
+    for k in ("height_in", "post_in", "picket_in"):
+        try:
+            d[k] = None if d[k] is None else num(d[k]) if num(d[k]) > 0 else 0
+        except (ValueError, ZeroDivisionError):
+            d[k] = 0                                     # stated but not a length: listed as not given
+    miss = [k for k in ("height_in", "post_in") if not d[k]] + (["picket_in"] if d["picket_in"] == 0 else [])
+    s = re.sub(r"(\d)\s*-\s*(\d+/\d+)", r"\1 \2", str(d["picket"] or "").lower())
+    m = re.fullmatch(r"\s*(\d+\s+\d+/\d+|\d+/\d+|\d*\.?\d+)\s*(?:in\.?|\")?\s*(sq|square|rd|round)\.?(?:\s+(?:solid\s+)?bars?)?\s*", s)
+    try:
+        side = m and inches(m.group(1))
+    except ZeroDivisionError:
+        side = None
+    d["picket_lbft"] = 0.0 if not d["picket_in"] else side and side ** 2 * (1 if m.group(2).startswith("sq") else math.pi / 4) * 12 * LB_IN3
+    miss += ["picket bar size (solid sq or rd)"] if d["picket_lbft"] is None else []
+    miss += ["wall side (left or right)"] if it.get("part") == "wall handrail" and d["wall"] not in ("left", "right") else []
+    d["why"] = ", ".join(miss) + " not given" if miss else None
+    return d
+
+
+def rail_out(out, it, tab, size, drawn, ps, hit, count, rs, pipe_lbft, flags, consumes):
+    """Rail row (LF, lines, posts, pickets, lb from rails.rail_run) and, for a drawn rail, one mesh per run. A by-others
+    or count > 1 rail is measured the same way (count x each piece not already in the frame; with no level, in plan) and
+    not drawn; one missing its dims gets LF only."""
+    runs = [(pts, 1) for _, pts in drawn] if drawn else [(pts, count - bool(h)) for (_, pts), h in zip(ps, hit)]
+    tot, lines = collections.Counter(), None
+    for k, (pts, mult) in enumerate(runs):
+        if any(p[2] is None for p in pts):               # a not-drawn rail with no level: measured in plan, as plen()
+            pts = [[p[0], p[1], 0.0] for p in pts]
+        tot["length_ft"] += mult * rails.run_length(pts)
+        if rs["why"] or not pipe_lbft:
+            continue
+        v, f, q = rails.rail_run({"polyline": pts, "kind": it["part"], "height_in": rs["height_in"], "post_in": rs["post_in"],
+                                  "picket_in": rs["picket_in"], "wall": rs["wall"]}, pipe_lbft, rs["picket_lbft"])
+        for x in ("posts", "pickets", "lb"):
+            tot[x] += mult * q[x]
+        lines = q["lines"]
+        if drawn and v:
+            out["meshes"].append({"name": it["id"] + (f" #{k}" if len(runs) > 1 else ""), "collection": "Misc/rail", "kind": "mesh",
+                                  "layer": "misc", "verts": [round(c, 4) for p in v for c in p], "faces": f})
+    if runs and not lines:
+        flags.append(f"lb not computed: {rs['why'] or f'lb/ft of {size}'}")
+    stated = (it.get("dims") or {}).get("lines")
+    if lines and stated is not None and stated != lines:
+        flags.append(f"reader states {stated} lines; built {lines} ({it['part']})")
+    lf = round(tot["length_ft"], 1) or None
+    r, miss = row(it, tab, size, len(runs) or count, lf, None, None, flags, consumes)
+    ok = lines and not miss
+    r.update(size=size, unit="lf", qty=lf, length_ft=lf, pipe_size=size, lines=lines, lf=lf, posts=tot["posts"] if ok else None,
+             pickets=tot["pickets"] if ok else None, lb=round(tot["lb"], 1) if ok else None,
+             description=", ".join(x for x in (r["description"], (it.get("dims") or {}).get("infill")) if x))
+    out["est"].append(r)
+    out["bins"]["members" if drawn else "quantities"].append(it["id"])
+    if miss or (runs and not lines):
+        out["not_given"].append({"id": it["id"], "missing": miss or rs["why"] or f"lb/ft of {size}", "source": it.get("source")})
+
+
 def build(S, items, K, frame, shapes, plf, consumes):
     """Core items (each carrying its reader's name in "reader") into bins, estimate rows, members and meshes."""
     bins = {b: [] for b in ("members", "quantities", "rfi", "in_model")}
@@ -711,10 +789,17 @@ def build(S, items, K, frame, shapes, plf, consumes):
         if S.size(m.get("size")):
             model[build3d.norm(S.size(m["size"]))].append(m)
     kept = []                                    # (reader, category, size key, piece, item) of every piece kept so far
-    sig = lambda x: (x["supply"], x["design"], x.get("count") or 1)
+    rv = lambda v: K[v]["value"] if isinstance(v, str) and v in K else v
+    # a rail repeated by another reader must also agree on what it is: part and the dims that shape it
+    sig = lambda x: (x["supply"], x["design"], x.get("count") or 1) + (
+        (x.get("part"),) + tuple(rv((x.get("dims") or {}).get(k)) for k in ("height_in", "post_in", "picket_in", "picket", "wall"))
+        if x["category"] == "rail" else ())
     # stated supplies first (stable): a repeat that leaves supply unstated loses to the stated row, whatever the file order
     for it in sorted(items, key=lambda it: it["supply"] == "not stated"):
-        size, flags, tab = S.size(it.get("size")), list(it.get("flags") or []), tab_of(it)
+        flags = list(it.get("flags") or [])
+        sz = assumed(it["id"], it.get("size"), K, flags)                    # a size may name an assumed constant
+        it = dict(it, size=None if sz is None else str(sz))
+        size, tab = S.size(it["size"]), tab_of(it)
         try:
             ps = [] if it["shape"] == "none" else pieces(S, it)
         except ValueError as e:
@@ -741,6 +826,7 @@ def build(S, items, K, frame, shapes, plf, consumes):
         flags += [f"{lv} already listed as {o['id']} ({o['reader']}): not added" for (lv, _), o in zip(ps, same) if o]
         ps = [p for p, o in zip(ps, same) if not o]
         tw = plate_tw(it, K, flags) if it["category"] == "bent_plate" or (size or "").startswith("PL") else None
+        rs = rail_dims(it, K, flags) if it["category"] == "rail" else None
         quantity = it["supply"] == "by others" or it["shape"] in ("point", "none") or count > 1
         nolv = [lv for lv, pts in ps if any(p[2] is None for p in pts)]
         why = None
@@ -752,6 +838,8 @@ def build(S, items, K, frame, shapes, plf, consumes):
             why = None if tw else f"{'girth' if it['category'] == 'bent_plate' else 'width'} or thickness not given"
         elif key not in shapes:
             why = f"size {size} not in the shapes table"
+        elif rs and rs["why"]:
+            why = rs["why"]
         if not quantity and not why and nolv:
             why = "level not given" + ("" if nolv == [None] else f" ({', '.join(nolv)}: no T/steel)")
         if why:
@@ -774,6 +862,9 @@ def build(S, items, K, frame, shapes, plf, consumes):
                   for (lv, _), h in zip(ps, hit) if h]
         if quantity and not lines and it["supply"] != "by others" and model.get(key):    # the frame has this size
             flags.append("count from the reader, not checked against the frame")
+        if rs:
+            rail_out(out, it, tab, size, drawn, ps, hit, count, rs, plf.get(key), flags, consumes)
+            continue
         if drawn:
             n, total = len(drawn), sum(plen(pts) for _, pts in drawn)
         else:
@@ -827,7 +918,8 @@ def main(sd):
     problems += kp
     items = [dict(it, reader=r["reader"]) for r in readers for it in r.get("items", [])]
     problems += [f"item {it['id']}: dims {k} {v!r} names no assumed constant" for it in items for k, v in (it.get("dims") or {}).items()
-                 if k in RESOLVED and isinstance(v, str) and re.fullmatch(r"[A-Z][A-Z0-9_]*", v) and v not in K]
+                 if k in RESOLVED and (k not in RAIL_DIMS or it.get("category") == "rail") and isinstance(v, str)
+                 and re.fullmatch(r"[A-Z][A-Z0-9_]*", v) and v not in K]
     S.elev, lines = {}, grid_lines(sd) if any(r.get("elevations") for r in readers) else {}
     for r in readers if not problems else []:
         for ev in r.get("elevations", []):
@@ -910,8 +1002,12 @@ def main(sd):
     if core:
         print(f"core: {len(core)} items -> members {len(bins['members'])} ({len(res['members'])} pieces, "
               f"{sum(m['weight_lb'] for m in res['members']):,.0f} lb), quantities {len(res['bins']['quantities'])} "
-              f"({sum(e['qty'] for e in res['est'] if e['id'] in set(res['bins']['quantities'])):,} pieces), rfi {len(res['rfi'])}, "
-              f"in_model {len(res['in_model'])}, duplicates {len(res['duplicates'])}, not given {len(res['not_given'])}")
+              f"({sum(e['qty'] for e in res['est'] if e['id'] in set(res['bins']['quantities']) and e['unit'] == 'ea'):,} pieces), "
+              f"rfi {len(res['rfi'])}, in_model {len(res['in_model'])}, duplicates {len(res['duplicates'])}, not given {len(res['not_given'])}")
+        rr = [e for e in res["est"] if e["category"] == "rail"]
+        if rr:
+            print(f"rails: {len(rr)} rows, {sum(e['lf'] or 0 for e in rr):,.0f} LF, {sum(e['lb'] or 0 for e in rr):,.0f} lb "
+                  f"({sum(e['id'] in set(res['bins']['members']) for e in rr)} drawn; by others and count > 1 measured, not drawn)")
     idle = sorted(set(S.conf.get("misc_assumed") or {}) - {a.get("name") for r in readers for a in r.get("assumed", [])})
     if idle:
         print("config misc_assumed names a constant no reader declares (a typo?):", ", ".join(idle))
