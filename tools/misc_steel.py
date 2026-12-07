@@ -31,7 +31,12 @@ Points: plan_pt [x, y] page pt through the page's sheet transform (the item's vi
 the first point); ft [X, Y, Z] as given, or [X, Y] with Z from the level; elev_pt [x, y] sheet pt of the item's view in
 its reader's elevations (elev_map: one piece, Z from the datums, levels only group it). Z from a level = its T/steel +
 dz_ft (one value or one per point); a level with null T/steel, or no level, is "level not given". An ft row with Z stands
-on one level.
+on one level. On a level with planes in skel/levels.json (a sloped roof or ramp) the T/steel is the plane's at each
+point (tools/elevations.py plane_for: a point on a shared edge takes the plane holding the item's middle), flagged
+"true z"; a point inside no plane keeps the nominal T/steel and is flagged, as tools/elevations.py leaves a frame end
+there (perimeter steel past a plane's area_ft stays nominal: the plane should reach the roof edge); a segment whose
+ends sit on two planes across a ridge is flagged to be split there. Grating on a sloped level is drawn level
+and flagged (sf is plan area).
 Bins (each core item in one; asserted items = bins + duplicates + not_built; grating counts as quantities):
   duplicates  every piece has the same category, size and line (ends within NEAR_FT; Z, else the level) as a piece of
               another reader; a piece of a multi-level item that does is dropped and flagged. Readers that disagree on
@@ -79,6 +84,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import assemble  # noqa: E402
 import build3d  # noqa: E402
 import connections  # noqa: E402
+import elevations  # noqa: E402
 import rails  # noqa: E402
 
 CATEGORIES = ("stair", "rail", "grating", "ladder", "canopy", "screenwall", "girt", "embed", "lintel", "deck", "bent_plate",
@@ -104,6 +110,7 @@ RESOLVED = ("girth_in", "t_in", "w_in", "len_in", "bar", "cross_bar") + RAIL_DIM
 RAIL_PARTS = ("guard", "handrail", "wall handrail", "guard+handrail")
 NPTS = {"line": (2, 2), "polyline": (2, 10 ** 6), "point": (1, 1), "outline": (3, 10 ** 6)}
 ELEV_TOL = 0.15          # ft: an elevation's grid mark or datum off its fit
+RIDGE_FT = 0.05          # a segment whose ends sit on two planes and whose middle is this far off the planes crosses a ridge
 # ponytail: Bolts & Studs is routed by the part's words; a dims key (dia_len, grade) is firmer once a reader gives studs.
 STUDS = re.compile(r"(?i)\bstuds?\b|\bDBA\b|\banchor (rod|bolt)s?\b")
 
@@ -569,6 +576,9 @@ def grating(S, it, K, fams):
                 if z is None:
                     flags.append(f"no T/steel for level {lv}: not drawn")
                     continue
+                slope_flag = f"{lv} is sloped: grating drawn level at its nominal T/steel; sf is plan area"
+                if getattr(S, "planes", {}).get(lv) and slope_flag not in flags:
+                    flags.append(slope_flag)
                 d_ft = bar(dims["bar"])[0] / 12 if "bar" in dims else 1 / 12      # 1 in slab when the bars are not given
                 for k, (a, b, c0, c1) in enumerate(m["rects"]):
                     corners = [(a, c0), (b, c0), (b, c1), (a, c1)] if m["orient"] == "h" else [(c0, a), (c0, b), (c1, b), (c1, a)]
@@ -607,7 +617,7 @@ def num(v):
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else inches(str(v).replace('"', "").strip())
 
 
-def pieces(S, it):
+def pieces(S, it, flags=None):
     """[(level, [[X, Y, Z or None], ...])], one per level (level None when none is named). ValueError when a plan_pt
     page or view has no transform."""
     pts, dz = it["pts"], it.get("dz_ft")
@@ -627,11 +637,32 @@ def pieces(S, it):
         xy = [S.to_ft(v, *p) for p in pts]
     else:
         xy = [p[:2] for p in pts]
-    out = []
+    out, mid = [], [sum(c) / len(xy) for c in zip(*xy)]
     for lv in it.get("levels") or [None]:
-        tos = S.tos.get(lv)
-        out.append((lv, [[x, y, p[2] if len(p) == 3 and it["space"] == "ft" else None if tos is None else tos + d]
-                         for (x, y), p, d in zip(xy, pts, dz)]))
+        tos, pls, used, missed = S.tos.get(lv), getattr(S, "planes", {}).get(lv), [], 0
+        zs, on = [], []
+        for (x, y), p, d in zip(xy, pts, dz):
+            pl = None if len(p) == 3 and it["space"] == "ft" or not pls else elevations.plane_for(pls, (x, y), mid)
+            if pl:                               # a sloped level: the plane's T/steel here (the end shared with a ridge
+                used += [pl["name"]] if pl["name"] not in used else []       # takes the plane holding the item's middle)
+            # outside every plane: nominal, as tools/elevations.py leaves a frame end there (so in_model still matches)
+            missed += bool(pls) and not pl and not (len(p) == 3 and it["space"] == "ft")
+            on.append(pl)
+            zs.append(p[2] if len(p) == 3 and it["space"] == "ft" else elevations.plane_z(pl, x, y) + d if pl
+                      else None if tos is None else tos + d)
+        ridge = [k for k in range(len(xy) - 1) if on[k] and on[k + 1] and on[k] is not on[k + 1] and
+                 (m := elevations.plane_for(pls, [(xy[k][i] + xy[k + 1][i]) / 2 for i in (0, 1)], mid)) and
+                 abs(elevations.plane_z(m, *[(xy[k][i] + xy[k + 1][i]) / 2 for i in (0, 1)]) + (dz[k] + dz[k + 1]) / 2
+                     - (zs[k] + zs[k + 1]) / 2) > RIDGE_FT]
+        if flags is not None and used:
+            flags.append(f"true z: {lv} slope ({', '.join(used)})")
+        if flags is not None and ridge:
+            flags.append(f"true z: segment {', '.join(map(str, ridge))} crosses a {lv} ridge: a straight line between its ends; "
+                         "split it at the ridge")
+        if flags is not None and missed:
+            flags.append(f"true z: {missed} point(s) inside no {lv} plane: nominal z kept (a plane's area_ft should reach "
+                         "the roof edge)")
+        out.append((lv, [[x, y, z] for (x, y), z in zip(xy, zs)]))
     return out
 
 
@@ -801,7 +832,7 @@ def build(S, items, K, frame, shapes, plf, consumes):
         it = dict(it, size=None if sz is None else str(sz))
         size, tab = S.size(it["size"]), tab_of(it)
         try:
-            ps = [] if it["shape"] == "none" else pieces(S, it)
+            ps = [] if it["shape"] == "none" else pieces(S, it, flags)
         except ValueError as e:
             out["problems"].append(f"item {it['id']}: {e}")
             continue
@@ -906,7 +937,18 @@ def main(sd):
         if os.path.exists(os.path.join(sd, "data", n)):
             os.remove(os.path.join(sd, "data", n))
     S = assemble.Set(sd)
+    S.planes, bad = collections.defaultdict(list), []    # sloped levels: tools/elevations.py planes, named as it names them
+    num2 = lambda v: isinstance(v, list) and len(v) == 2 and all(isinstance(c, (int, float)) for c in v)
+    for k, pl in enumerate(json.load(open(os.path.join(sd, "skel", "levels.json"))).get("planes") or []):
+        ok = isinstance(pl, dict) and pl.get("level") and isinstance(pl.get("area_ft"), dict) and num2(pl["area_ft"].get("X")) \
+            and num2(pl["area_ft"].get("Y")) and isinstance(pl.get("z"), list) and len(pl["z"]) == 3 \
+            and all(isinstance(c, (int, float)) for c in pl["z"])
+        if ok:
+            S.planes[pl["level"]].append(dict(pl, name=f"{pl['level']}#{k}"))
+        else:
+            bad.append(f"skel/levels.json plane {k}: needs level, area_ft {{X: [lo, hi], Y: [lo, hi]}} and z [a, b, c]")
     readers, problems = load(sd, set(S.tos))
+    problems += bad
     if not readers and not problems:
         print(f"no misc/*.json reader files in {sd}: nothing built (misc steel not read yet)")
         return

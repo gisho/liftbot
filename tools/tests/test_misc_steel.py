@@ -532,6 +532,45 @@ class Elevations(unittest.TestCase):
                                                     "e.json item E1: elev_pt takes Z from its view's datums, not dz_ft"])
 
 
+class Slopes(unittest.TestCase):
+    def test_plan_rows_on_a_sloped_level_take_the_plane(self):
+        plane = {"level": "L1", "area_ft": {"X": [0, 20], "Y": [-1, 30]}, "z": [10.0, 0.25, 0.0], "basis": "test"}   # 10 + X/4
+        frame = [{"name": "F1", "size": "W8X10", "p0": [0, 20, 10], "p1": [20, 20, 15]}]           # on the plane
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [dict(CORE, id="I1", pts=[[2, 20], [18, 20]]),                       # [X, Y]: z from the level
+                               dict(CORE, id="M1", pts=[[0, 0], [8, 0]], dz_ft=-0.5),
+                               dict(CORE, id="E1", pts=[[21.5, 2], [21.5, 28]]),                    # on edge beam F2, 1.5 ft out
+                               dict(CORE, id="O1", pts=[[24, 5], [30, 5]])]}, frame + [               # off the plane's area
+                {"name": "F2", "size": "W8X10", "p0": [21.5, 0, 10], "p1": [21.5, 30, 10]}])                # frame end in no plane: nominal
+            lv = json.load(open(os.path.join(d, "skel", "levels.json")))
+            json.dump(dict(lv, planes=[plane]), open(os.path.join(d, "skel", "levels.json"), "w"))
+            out = run(d)
+        mem = {m["name"]: m for m in out["members"]}
+        self.assertEqual(out["questions"]["in_model"], [{"id": "I1", "model_member": "F1"}, {"id": "E1", "model_member": "F2"}])
+        self.assertEqual((mem["M1"]["p0"][2], mem["M1"]["p1"][2]), (9.5, 11.5))
+        self.assertIn("true z: L1 slope (L1#0)", mem["M1"]["flags"])
+        self.assertEqual(mem["O1"]["p0"][2], 10.0)
+        self.assertIn("true z: 2 point(s) inside no L1 plane: nominal z kept (a plane's area_ft should reach the roof edge)",
+                      mem["O1"]["flags"])
+
+    def test_a_line_across_a_ridge_is_flagged(self):
+        ridge = [{"level": "L1", "area_ft": {"X": [0, 10], "Y": [0, 30]}, "z": [10.0, 0.25, 0.0]},          # up to X 10
+                 {"level": "L1", "area_ft": {"X": [10, 20], "Y": [0, 30]}, "z": [15.0, -0.25, 0.0]},         # and down again
+                 "not a plane"]
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [dict(CORE, id="R1", pts=[[2, 5], [18, 5]]), dict(CORE, id="R2", shape="polyline", pts=[[2, 8], [10, 8], [18, 8]])]})
+            lv = json.load(open(os.path.join(d, "skel", "levels.json")))
+            json.dump(dict(lv, planes=ridge), open(os.path.join(d, "skel", "levels.json"), "w"))
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+                M.main(d)
+            self.assertIn("skel/levels.json plane 2: needs level", out.getvalue())
+            json.dump(dict(lv, planes=ridge[:2]), open(os.path.join(d, "skel", "levels.json"), "w"))
+            mem = {m["name"]: m for m in run(d)["members"]}
+        self.assertIn("true z: segment 0 crosses a L1 ridge: a straight line between its ends; split it at the ridge", mem["R1"]["flags"])
+        self.assertFalse(any("ridge" in f for f in mem["R2 #0"]["flags"]))                         # split at the ridge: no flag
+
+
 RAIL = {"category": "rail", "part": "guard", "size": "PIPE", "shape": "polyline", "space": "ft", "count": 1, "supply": "SSE",
         "design": "drawn", "basis": "scaled", "source": "synthetic", "dims": {"height_in": 42, "post_in": 48}}
 
