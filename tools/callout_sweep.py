@@ -15,6 +15,7 @@ import re
 import sys
 
 import end_tags as ET
+import ledger
 
 REACH, FAR, ON, MIN_FT = 60.0, 30.0, 3.0, 3.0
 SHAPE = re.compile(r"^(2?L\d+(?:\.\d+)?X\d+(?:\.\d+)?X[\d./]+|W\d+X[\d.]+|HSS[\d.]+X[\d.]+(?:X[\d./]+)?|C\d+X[\d.]+|MC\d+X[\d.]+|WT\d+X[\d.]+)",
@@ -63,7 +64,7 @@ def main(sd):
             proj = {id(v): [(ET.to_pt(v, *m["p0"][:2]), ET.to_pt(v, *m["p1"][:2])) for m in mine] for v in views[p]}
             for w, x0, y0, x1, y1 in json.load(open(os.path.join(sd, "data", f"p{p:02d}.json")))["segments"]:
                 mx, my, ft = (x0 + x1) / 2, (y0 + y1) / 2, math.hypot(x1 - x0, y1 - y0) * pc["ft_per_pt"]
-                if abs(w - pc["member_w"]) > 0.05 or ft < MIN_FT or mx > cfg.get("notes_x", 1e9) or \
+                if all(abs(w - mw) > 0.05 for mw in ledger.widths(pc["member_w"])) or ft < MIN_FT or mx > cfg.get("notes_x", 1e9) or \
                         not (pb[0] <= mx <= pb[2] and pb[1] <= my <= pb[3]):
                     continue
                 tested += 1

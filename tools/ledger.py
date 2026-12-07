@@ -7,7 +7,8 @@ callouts and members are left to the reader agents (flagged).
 
 Reads <set>/config.json and <set>/data/pNN.json (tools/pdf_prep.py). Writes <set>/data/ledger_pNN.csv,
 unlabeled_pNN.csv, orphan_tags_pNN.csv.
-config: {"units": "imperial"|"metric", "plans": {"11": {"ft_per_pt": 0.1111, "member_w": 1.8, "level": "L2",
+config: {"units": "imperial"|"metric", "plans": {"11": {"ft_per_pt": 0.1111, "member_w": 1.8 (or a list when the
+         sheet draws members in two weights, e.g. [1.99, 0.99]), "level": "L2",
          "area": "A", "plan_box": [x0, y0, x1, y1] (required: the drawing area)}}}
 usage: python3 tools/ledger.py <set_dir> [page ...]
 """
@@ -21,6 +22,11 @@ SHAPE = re.compile(r"(W\d+X[\d.]+|HSS[\d./X]+|C\d+X[\d.]+|MC\d+X[\d.]+|WT\d+X[\d
 STUDS = re.compile(r"<(\d+)>|\((\d+)\)|\[(\d+)\]")                # some sets print stud counts in square brackets
 CAMBER = re.compile(r"\(C=([^)]+)\)|\bc=(\S+)", re.I)
 NEAR, END_REACH, GAP, W_TOL = 18.0, 20.0, 4.5, 0.05
+
+
+def widths(member_w):
+    """config member_w: one stroke width or a list of them (members drawn in two weights)."""
+    return [float(w) for w in (member_w if isinstance(member_w, list) else [member_w])]
 
 
 def axis_of(s):
@@ -87,10 +93,10 @@ def plan_extent(members, pad=20.0):
 
 def ledger(set_dir, page, cfg):
     data = json.load(open(os.path.join(set_dir, "data", f"p{page:02d}.json")))
-    k, mw = cfg["ft_per_pt"], cfg["member_w"]
+    k, mws = cfg["ft_per_pt"], widths(cfg["member_w"])
     axis = [s for s in data["segments"] if axis_of(s)]
-    members = merge_dashes([s for s in axis if abs(s[0] - mw) <= W_TOL])
-    supports = merge_dashes([s for s in axis if s[0] >= min(mw, 1.2) - W_TOL])
+    members = merge_dashes([s for s in axis if any(abs(s[0] - mw) <= W_TOL for mw in mws)])
+    supports = merge_dashes([s for s in axis if s[0] >= min(min(mws), 1.2) - W_TOL])
     if not cfg.get("plan_box"):                           # an extent guessed from stroke clusters clips edge strips
         sys.exit(f"p{page:02d}: set plan_box (the drawing area, sheet pt) in config.json before building the ledger")
     box = cfg["plan_box"]

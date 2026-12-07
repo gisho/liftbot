@@ -12,6 +12,9 @@ import math
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ledger  # noqa: E402
+
 HERE = None                                          # the set folder, from the command line
 CELL = 60.0
 
@@ -63,9 +66,9 @@ def main():
     out, summary = {}, {}
     for p in sorted(conf["plans"], key=int):
         p = int(p)
-        mw = conf["plans"][str(p)]["member_w"]
+        mws = ledger.widths(conf["plans"][str(p)]["member_w"])
         segs = json.load(open(os.path.join(HERE, "data", f"p{p:02d}.json")))["segments"]
-        member = bucket([s for s in segs if abs(s[0] - mw) <= 0.05])
+        member = bucket([s for s in segs if any(abs(s[0] - mw) <= 0.05 for mw in mws)])
         anyline = bucket([s for s in segs if s[0] >= 0.2])
         rows = {r["id"]: r for r in csv.DictReader(open(os.path.join(HERE, "data", f"frozen_p{p:02d}.csv")))}
         low, size_diff, no_geo, padded, n = [], [], [], [], collections.Counter()
