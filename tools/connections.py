@@ -16,7 +16,8 @@ conn_plan.json:
    "crossings": [{id, members [a, b], point [x,y,z] ft, size_in, t_in, flags}],
    "caps": [{column, w_in, L_in, t_in, flags}]}
  Optional detail: tabs {lines, rows, pitch_in, bolt_from_face_in, weld_in, weld_basis}; joints {weld_in, brace_weld_in,
- weld_basis, stiffener_t_in, stiffener_flags}; base_plates {anchors: {n, d_in, embed_in, edge_in, basis}}; splice flange
+ weld_basis, stiffener_t_in, stiffener_flags, brace_bolts, bolt_d_in (bolts per brace end, counted)}; base_plates {anchors:
+ {n, d_in, embed_in, edge_in, basis}, weld_in, weld_L_in, weld_basis (column to base plate)}; splice flange
  plates {rows, gage_in, bolt_d_in}. Bolts draw as bars through every ply, welds as fillet beads on the "welds" layer.
 Frame: feet, X/Y plan, Z up (as model_members.json). Plates are estimating geometry, not a connection design.
 usage: python3 tools/connections.py <set_dir>
@@ -227,6 +228,8 @@ class Builder:
                 if j.get("brace_weld_in"):                           # HSS slotted over the gusset: four fillets along the lap
                     self.weld(f"weld brace {m['name']} {b['end']}", "brace to gusset", j["brace_weld_in"], 4 * j["lap_in"],
                               j.get("weld_basis", ""))
+                if j.get("brace_bolts"):                             # a bolted brace end: counted, not drawn
+                    self.bolts.append({"name": f"brace {m['name']} {b['end']}", "n": j["brace_bolts"], "d_in": j.get("bolt_d_in", 0.75)})
                 trims.append((b["member"], b["end"], s_end))
                 if s_end > 4.0:
                     flags = flags + [f"brace end {s_end:.1f} ft from the work point (shallow brace or work point off the beam): gusset size uncertain"]
@@ -322,6 +325,8 @@ class Builder:
                               box(ctr, [0, 0, 1.0], [1.0, 0, 0], [0, 1.0, 0], length, a["d_in"], a["d_in"]))
                 self.anchors.append({"column": c["name"], "n": a["n"], "d_in": a["d_in"], "embed_in": a.get("embed_in"),
                                      "basis": a.get("basis", "")})
+            if b.get("weld_in") and b.get("weld_L_in"):            # column to base plate, all around: counted, not drawn
+                self.weld(f"weld base {c['name']}", "column to base plate", b["weld_in"], b["weld_L_in"], b.get("weld_basis", ""))
 
     def splices(self):
         for sp in self.plan.get("splices", []):
