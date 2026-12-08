@@ -61,4 +61,4 @@ Connections come after the frame is final (members, supports, true elevations, e
 
 ## Provenance
 
-Distilled from connections on six drawing sets, including two at once through the shared plan tool: one with printed minimums, a base plate schedule and delegated design, and one whose connection, detail and schedule sheets were missing so every size came from the database.
+Distilled from connections on five drawing sets, including two at once through the shared plan tool: one with printed minimums, a base plate schedule and delegated design, and one whose connection, detail and schedule sheets were missing so every size came from the database.

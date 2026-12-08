@@ -60,7 +60,7 @@ Each check asks one question in a different way from how the model was built, an
 | A check newly passes after an edit to the check | Predicate redefined; report it |
 | Stroke coverage fails only at short host stubs | Strokes drawn past the host's end; widen the extent, do not drop the stroke |
 | Most member-width strokes on a sheet lie on no member | member_w is a hatch or hairline width on that sheet; take the width the modelled members are drawn in (check a crop) and re-run the ledger and read check |
-| Every uncovered stroke on a sheet is skewed | The ledger offers readers only horizontal and vertical strokes; skewed and curved edge members were never read |
+| A member drawn skewed on a plan has no ledger row, or the uncovered strokes on a sheet are all skewed | The ledger offers readers only horizontal and vertical strokes; the brief must ask readers to list skewed and curved members as added members with both ends |
 | A hanger counted as grounded, or reported unreached with its beam right above it | The support graph takes a plumb hanger as a column standing on its foot (a root when the foot is low); see the hanger flag |
 | Elevation-only steel missing from the model although the region lacks it | The row was skipped as already in the model; its not-counted reason gives the overlap in ft of the row's length |
 | A sloped-roof beam end lands on the post above its column, or a frame brace or roof post reports free after a slope | The support search compared a nominal end with steel drawn at true z; compare at the plane z |

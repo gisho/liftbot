@@ -3,7 +3,7 @@ assembly code. Members stay on nominal levels; sloped areas, if any, are a later
 
 Reads:
   config.json   plans {page: {level}}; optional "size_aliases" {"W8": "W8X15"}, "levels_by_page" {page: [level, ...]}
-                (one plan drawn for several levels), "exclude_note_words" (reader notes that mark non-new steel)
+                (one plan drawn for several levels)
   skel/grids.json    sheets [{page, view, sheet_box_pt, transform {X_ft: [a,b,c], Y_ft: [d,e,f]}, owned_region_ft}]
   skel/levels.json   levels [{name, tos_steel_ft}], sheet_levels [{page, view, level}]
   skel/columns.json  columns [{id, mark, X_ft, Y_ft, pieces [{size, z0_ft, z1_ft}], web_along}]
@@ -11,8 +11,8 @@ Reads:
                      elevation_only [{id, kind girt|post|hanger|beam|brace|other, size|null, ends [{end, ft {X, Y, Z}}] x2,
                      sheet, view, basis printed|scaled|inferred, note}] (members drawn only on elevations)
   data/frozen_pNN.csv, data/frozen_unlabeled_pNN.json, verify/pNN_*.json (gated reader answers)
-Optional data/extra_members.json (same member schema) is appended: set-specific additions such as framing the readers
-removed as screened. Writes data/model_members.json and data/not_counted.json (with every elevation_only row not used
+Optional data/extra_members.json (same member schema) is appended: set-specific additions.
+Writes data/model_members.json and data/not_counted.json (with every elevation_only row not used
 and why: unsized, an end without X, Y or Z, or a same-size member already on its line). Frame: X along numbered grids,
 Y along lettered, Z up, feet.
 usage: python3 tools/assemble.py <set_dir>
@@ -88,11 +88,11 @@ class Set:
     def levels_for(self, page, view):
         """Levels a plan view stands for: the reader's sheet levels, else config levels_by_page, else the config level."""
         rows = self.sheet_levels.get(page, [])
-        if view not in (None, ""):                              # readers may label a view "3" or "3 DECK 1 STAIRS LANDING ..."
+        if view not in (None, ""):                              # readers may label a view "3" or "3 PARTIAL PLAN ..."
             mine = [lv for v, lv in rows if v == str(view) or v.startswith(f"{view} ") or v.startswith(f"{view}/")]
             if mine:
                 return mine
-        if rows and len({v for v, _ in rows}) == 1:             # one view on the sheet: all its levels (one plan, two decks)
+        if rows and len({v for v, _ in rows}) == 1:             # one view on the sheet: all its levels (one plan, several levels)
             return [lv for _, lv in rows]
         if rows:
             return [rows[0][1]]
@@ -359,7 +359,7 @@ def main(sd):
     if col_skipped:
         print(f"WARNING: {len(col_skipped)} columns or column pieces not modelled (no pieces, or no X_ft, Y_ft, z0_ft or z1_ft: "
               "skel/columns.json not in the fixed schema?); listed in data/not_counted.json")
-    extra_path = os.path.join(sd, "data", "extra_members.json")    # set-specific additions (e.g. screened framing), flagged
+    extra_path = os.path.join(sd, "data", "extra_members.json")    # set-specific additions, flagged
     extra = json.load(open(extra_path)) if os.path.exists(extra_path) else []
     members += cols + braces(S) + extra
     eo, eo_skipped = elevation_only(S, members)
