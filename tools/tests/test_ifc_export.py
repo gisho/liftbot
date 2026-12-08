@@ -173,5 +173,61 @@ class IfcExportTests(unittest.TestCase):
         self.assertEqual(len({g for _, _, g in ids(self.f)}), len(self.f.by_type("IfcRoot")))
 
 
+class MiscExportTests(unittest.TestCase):
+    """data/misc_members.json and misc_meshes.json (tools/misc_steel.py) on top of a small frame."""
+
+    def test_misc_members_and_pieces(self):
+        frame = [M("B1", "beam", "W12X19", [0, 0, 10], [20, 0, 10], "L1"), M("C1", "column", "HSS6X6X3/8", [0, 0, 0], [0, 0, 10], "L1")]
+        R = lambda name, kind, size, p0, p1, level, plate=None: dict(
+            name=name, kind=kind, size=size, p0=p0, p1=p1, level=level, collection="Misc/girt", category="girt", part="girt",
+            supply="SSE", design="drawn", basis="printed", src="reader: note", flags=[], length_ft=1, weight_lb=1, plate=plate)
+        misc = [R("B1", "beam", "L4X4X1/2", [0, 1, 8], [20, 1, 8], "L1"),           # a frame name: ids and storeys stay apart
+                R("G1", "column", "C10X15.3", [5, 1, 0], [5, 1, 10], None),
+                R("P1", "beam", "PL1/4", [0, 2, 9], [10, 2, 9], "midway", {"t_in": 0.25, "w_in": 9.0}),
+                R("X1", "beam", "W99X1", [0, 3, 9], [10, 3, 9], "L1")]
+        rec = lambda n, c, m: {"name": n, "collection": c, "kind": "mesh", "layer": "misc", "verts": [x for p in m[0] for x in p],
+                               "faces": m[1]}
+        ax, uw, uh, _ = build3d.frame([0, 2, 9], [10, 2, 9], "beam", None)
+        meshes = [rec(m["name"], m["collection"], build3d.member_mesh(dict(m, web="x"), SHAPES)) for m in misc[:2]] + [
+            rec("P1", "Misc/girt", connections.box([5, 2, 9], ax, uw, uh, 120, 0.25, 9.0)),
+            rec("RAIL1", "Misc/rail", connections.box([5, 6, 11], [1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0], 120, 1.9, 1.9)),
+            rec("ST-tread-1", "Misc/stair", connections.box([5, 8, 5], [1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0], 48, 11, 1.5))]
+        with tempfile.TemporaryDirectory() as tmp:
+            sd = os.path.join(tmp, "misc")
+            os.makedirs(os.path.join(sd, "data"))
+            for n, d in {"model_members.json": frame, "misc_members.json": misc, "misc_meshes.json": meshes}.items():
+                json.dump(d, open(os.path.join(sd, "data", n), "w"))
+            f = ifcopenshell.open(ifc_export.export(sd, os.path.join(sd, "a.ifc"), SHAPES))
+            logger = ifcopenshell.validate.json_logger()
+            ifcopenshell.validate.validate(f, logger, express_rules=True)
+            self.assertEqual(logger.statements, [])
+            self.assertEqual([len(f.by_type(c)) for c in ("IfcBeam", "IfcColumn", "IfcMember", "IfcRailing", "IfcBuildingElementProxy")],
+                             [1, 1, 4, 1, 1])
+            el = {(e.is_a(), e.Name): e for e in f.by_type("IfcElement")}
+            ps = ifcopenshell.util.element.get_pset(el["IfcMember", "G1"], "SteelTakeoff")
+            self.assertEqual((el["IfcMember", "G1"].ObjectType, ps["category"], ps["part"], ps["supply"], ps["design"], ps["source"]),
+                             ("girt", "girt", "girt", "SSE", "drawn", "reader: note"))
+            self.assertEqual(ifcopenshell.util.element.get_pset(el["IfcMember", "X1"], "SteelTakeoff")["no_body"],
+                             "size not in the AISC table")
+            self.assertIsNone(el["IfcMember", "X1"].Representation)
+            where = {e.Name + " " + e.is_a(): s.Name for s in f.by_type("IfcBuildingStorey") for r in s.ContainsElements
+                     for e in r.RelatedElements}
+            self.assertEqual([where[k] for k in ("B1 IfcBeam", "B1 IfcMember", "G1 IfcMember", "P1 IfcMember", "RAIL1 IfcRailing")],
+                             ["L1", "L1", "Frame", "Frame", "Frame"])
+            settings = ifcopenshell.geom.settings()
+            settings.set("use-world-coords", True)
+            os.makedirs(os.path.join(sd, "skel"))
+            for flip in (1, -1):                # each misc piece where the viewer draws it: web, plate, mesh pieces; then mirrored
+                if flip < 0:                    # a left-handed plan frame: the viewer mirrors the misc meshes in Y
+                    json.dump({"sheets": [{"transform": {"X_ft": [1, 0, 0], "Y_ft": [0, 1, 0]}}]},
+                              open(os.path.join(sd, "skel", "grids.json"), "w"))
+                    f = ifcopenshell.open(ifc_export.export(sd, os.path.join(sd, "b.ifc"), SHAPES))
+                for r in meshes:
+                    e = next(e for e in f.by_type("IfcElement") if e.Name == r["name"] and not e.is_a("IfcBeam"))
+                    sh = ifcopenshell.geom.create_shape(settings, e)
+                    np.testing.assert_allclose(bbox(sh.geometry.verts), bbox(np.asarray(r["verts"]).reshape(-1, 3) * [1, flip, 1]),
+                                               atol=1e-4, err_msg=f"{r['name']} flip {flip}")
+
+
 if __name__ == "__main__":
     unittest.main()

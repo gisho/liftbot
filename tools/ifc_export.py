@@ -12,9 +12,16 @@ solved from lb/ft, so a solid at 490 lb/ft3 weighs the AISC lb/ft. 2L draws as t
 designation, else none).
 Connection pieces (data/conn_meshes.json, metres) become IfcPlate and IfcMechanicalFastener (BOLT, ANCHORBOLT) as
 IfcPolygonalFaceSet; welds are counted in the building's Pset, not drawn.
-Storeys: one per model level at its lowest member end; members without a level go to a "Frame" storey; connection
-pieces go to their member's storey. Every GlobalId hashes the set folder name and the element's name, so re-exporting an
-unchanged model keeps its ids.
+Misc steel (tools/misc_steel.py, when data/misc_members.json / misc_meshes.json exist): member rows become IfcMember
+(USERDEFINED, ObjectType the category) through the same profiles, columns turned web "x" as misc_steel draws them; plate
+rows ("plate" {t_in, w_in}) are a t x w rectangle centred on the line (t across, w up); the Pset adds category, part,
+supply, design, basis, source, weight_lb. Misc meshes that are not members (rail runs, treads, landings, grating boxes)
+become IfcRailing (rails) or IfcBuildingElementProxy (USERDEFINED, ObjectType the category) as IfcPolygonalFaceSet.
+Mirrored, misc member ends are swapped so an L or C sits where the viewer draws its mirrored mesh.
+Storeys: one per model level at its lowest frame member end; members without a level go to a "Frame" storey; connection
+pieces go to their member's storey; misc members go to their level's storey when the frame has it, else to "Frame";
+misc mesh pieces carry no level and go to "Frame".
+Every GlobalId hashes the set folder name and the element's name, so re-exporting an unchanged model keeps its ids.
 """
 import csv
 import hashlib
@@ -104,10 +111,18 @@ def export(set_dir, out=None, shapes=None):
     members = J("model_members_display.json" if has_conn else "model_members.json")
     conn = J("connections.json") if has_conn else {}
     meshes = J("conn_meshes.json") if has_conn else []
+    has = lambda n: os.path.exists(os.path.join(set_dir, "data", n))
+    misc = [dict(m, web="x" if m["kind"] == "column" else None, misc=True, src=None, source=m.get("src"))
+            for m in (J("misc_members.json") if has("misc_members.json") else [])]
+    names = {m["name"] for m in misc}
+    misc_meshes = [r for r in J("misc_meshes.json") if r["name"] not in names] if has("misc_meshes.json") else []
+    members, meshes = members + misc, meshes + misc_meshes
     import steel_viewer
     mirror = steel_viewer.left_handed(set_dir)
     if mirror:                                              # as the viewer: page y down with X right is seen from above
         members = [dict(m, p0=[m["p0"][0], -m["p0"][1], m["p0"][2]], p1=[m["p1"][0], -m["p1"][1], m["p1"][2]]) for m in members]
+        # the viewer mirrors the misc meshes but rebuilds the frame: swapped ends flip uw = ax x uh back to the mirrored mesh
+        members = [dict(m, p0=m["p1"], p1=m["p0"]) if m.get("misc") else m for m in members]
         meshes = [dict(r, verts=[-c if i % 3 == 1 else c for i, c in enumerate(r["verts"])], faces=[g[::-1] for g in r["faces"]])
                   for r in meshes]
     shapes = shapes or load_shapes()
@@ -143,25 +158,28 @@ def export(set_dir, out=None, shapes=None):
     elev = {}
     for m in members:
         lv = m.get("level") or "Frame"
-        elev[lv] = min(elev.get(lv, 1e9), m["p0"][2], m["p1"][2])
-    level_of = {m["name"]: m.get("level") or "Frame" for m in members}
+        if not m.get("misc"):                               # a misc piece set below its level would lower the storey
+            elev[lv] = min(elev.get(lv, 1e9), m["p0"][2], m["p1"][2])
+    level_of = {m["name"]: m.get("level") or "Frame" for m in members if not m.get("misc")}
 
     for m in members:
         p0, p1 = [c * FT for c in m["p0"]], [c * FT for c in m["p1"]]
         L = math.dist(p0, p1)
         size = build3d.norm(m["size"]) if m.get("size") else None
-        sec = shapes.get(size) if size else None
-        rep, why = None, ("zero length" if L < 1e-6 else "unsized" if not size else "size not in the AISC table" if not sec else None)
+        sec, pl = shapes.get(size) if size else None, m.get("plate")
+        rep, why = None, ("zero length" if L < 1e-6 else "unsized" if not size else "size not in the AISC table" if not (sec or pl) else None)
         if not why:
-            ax, uw, uh, L = build3d.frame(p0, p1, m["kind"], m.get("web"))
+            ax, uw, uh, L = build3d.frame(p0, p1, "beam" if pl else m["kind"], m.get("web"))   # misc plates: beam frame
             if math.hypot(*uw) < 1e-6:                      # build3d's frame has no width direction: its mesh is flat too
                 why = "column along its web direction"
         if not why:
-            key = (size, bool(m.get("roll")))
+            key = (size, bool(m.get("roll")), pl and (pl["t_in"], pl["w_in"]))
             if key not in cache:
-                cache[key] = profiles(f, sec, size, key[1])
+                cache[key] = ([f.create_entity("IfcRectangleProfileDef", ProfileType="AREA", ProfileName=size,
+                                               Position=f.createIfcAxis2Placement2D(f.createIfcCartesianPoint((0.0, 0.0))),
+                                               XDim=pl["t_in"] * IN, YDim=pl["w_in"] * IN)], 0) if pl else profiles(f, sec, size, key[1])
             profs, wmin = cache[key]
-            if m["kind"] in ("beam", "link") and m.get("top_of_steel", True):
+            if m["kind"] in ("beam", "link") and m.get("top_of_steel", True) and not pl:   # a misc plate is centred on its line
                 top = -wmin if key[1] else sec["d"] / 2
                 p0 = [p0[i] - uh[i] * top * IN for i in range(3)]
             # local Z runs from the p1 end back to p0, so local (X, Y) is build3d's (uw, uh) in a right-handed frame
@@ -184,18 +202,21 @@ def export(set_dir, out=None, shapes=None):
             rep = shape(items, "CSG" if items[0].is_a("IfcBooleanResult") else "SweptSolid")
         else:
             placement = place(f.createIfcAxis2Placement3D(P(p0)))
-            no_body[why + (f" {m['size']}" if m.get("size") else "")] += 1
+            no_body[("misc " if m.get("misc") else "") + why + (f" {m['size']}" if m.get("size") else "")] += 1
         cls, ptype = {"beam": ("IfcBeam", "BEAM"), "column": ("IfcColumn", "COLUMN"), "brace": ("IfcMember", "BRACE")}.get(
-            m["kind"], ("IfcMember", "USERDEFINED"))
-        src = m.get("src") or {}
-        e = f.create_entity(cls, GlobalId=gid("member " + m["name"]), Name=m["name"], Description=m.get("size"),
-                            ObjectType=m["kind"] if ptype == "USERDEFINED" else None, ObjectPlacement=placement,
+            m["kind"], ("IfcMember", "USERDEFINED")) if not m.get("misc") else ("IfcMember", "USERDEFINED")
+        src, ek = m.get("src") or {}, ("misc " if m.get("misc") else "member ") + m["name"]
+        e = f.create_entity(cls, GlobalId=gid(ek), Name=m["name"], Description=m.get("size"),
+                            ObjectType=(m.get("category") or m["kind"]) if ptype == "USERDEFINED" else None, ObjectPlacement=placement,
                             Representation=rep, Tag=m.get("mark") or src.get("id"), PredefinedType=ptype)
-        pset("member " + m["name"], e, {"size": m.get("size"), "kind": m["kind"], "level": m.get("level"), "mark": m.get("mark"),
-                                        "sheet": src.get("sheet"), "source_id": src.get("id"), "callout": src.get("callout"),
-                                        "web": m.get("web"), "roll": m.get("roll"), "cope": json.dumps(m["cope"]) if m.get("cope") else None,
-                                        "length_ft": round(L / FT, 3), "flags": "; ".join(m.get("flags") or []), "no_body": why})
-        contained[level_of[m["name"]]].append(e)
+        pset(ek, e, {"size": m.get("size"), "kind": m["kind"], "level": m.get("level"), "mark": m.get("mark"),
+                     "sheet": src.get("sheet"), "source_id": src.get("id"), "callout": src.get("callout"),
+                     "web": m.get("web"), "roll": m.get("roll"), "cope": json.dumps(m["cope"]) if m.get("cope") else None,
+                     "length_ft": round(L / FT, 3), "flags": "; ".join(m.get("flags") or []), "no_body": why,
+                     "category": m.get("category"), "part": m.get("part"), "supply": m.get("supply"), "design": m.get("design"),
+                     "basis": m.get("basis"), "source": m.get("source"), "weight_lb": m.get("weight_lb"),
+                     "plate": json.dumps(pl) if pl else None})
+        contained[(m.get("level") if m.get("level") in elev else "Frame") if m.get("misc") else level_of[m["name"]]].append(e)
 
     plates = {p["name"]: p for p in conn.get("plates", [])}
     plates.update({n.rsplit(" ", 2)[0]: p for n, p in list(plates.items()) if n.startswith("splice ")})  # bolts name "splice <id>"
@@ -213,11 +234,16 @@ def export(set_dir, out=None, shapes=None):
         if r.get("layer") == "welds":
             continue
         v = [r["verts"][i:i + 3] for i in range(0, len(r["verts"]), 3)]
-        fs = f.createIfcPolygonalFaceSet(f.createIfcCartesianPointList3D([tuple(round(c, 6) for c in p) for p in v]), True,
+        misc_r = r.get("layer") == "misc"                   # a misc mesh may be many boxes: not one closed shell
+        fs = f.createIfcPolygonalFaceSet(f.createIfcCartesianPointList3D([tuple(round(c, 6) for c in p) for p in v]), not misc_r,
                                          [f.createIfcIndexedPolygonalFace([i + 1 for i in g]) for g in r["faces"]], None)
         kind = r["collection"].split("/", 1)[-1]
         common = dict(Name=r["name"], ObjectPlacement=place(), Representation=shape([fs], "Tessellation"))
-        if kind in ("bolts", "anchor rods"):
+        if misc_r:
+            e = f.create_entity("IfcRailing" if kind == "rail" else "IfcBuildingElementProxy", GlobalId=gid("misc " + r["name"]),
+                                ObjectType=kind, PredefinedType="USERDEFINED", **common)
+            props, mem = {"category": kind}, None
+        elif kind in ("bolts", "anchor rods"):
             edges = sorted(math.dist(v[0], v[k]) for k in (1, 3, 4))  # connections.box: v1, v3, v4 are v0's three edges
             mem = owner(r["name"].split(" ", 1)[1])
             e = f.create_entity("IfcMechanicalFastener", GlobalId=gid("fastener " + r["name"]), NominalDiameter=edges[0],
@@ -260,7 +286,8 @@ def export(set_dir, out=None, shapes=None):
     kinds = Counter(e.is_a() + (" " + e.PredefinedType if e.is_a() in ("IfcMember", "IfcMechanicalFastener") else "")
                     for e in f.by_type("IfcElement"))
     print(f"{out}: {os.path.getsize(out) // 1024} KB in {time.time() - t0:.1f} s; {dict(kinds)}; "
-          f"storeys {len(storeys)}; welds counted {len(welds)}; mirrored Y: {mirror}")
+          f"storeys {len(storeys)}; welds counted {len(welds)}; mirrored Y: {mirror}"
+          + (f"; misc {len(misc)} members, {len(misc_meshes)} other pieces" if misc or misc_meshes else ""))
     print(f"  no body ({sum(no_body.values())}): {dict(no_body)}")
     return out
 

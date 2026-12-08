@@ -5,11 +5,17 @@ not in the table takes its nominal lb/ft, flagged; joist girders such as 44G8N8.
 work-point length (member end to member end in the model, not cut length). Unsized
 members weigh nothing and are listed with their length. Joists (data/joists.json) are counted by designation and
 length, not weighed (priced by the joist supplier). When data/connections.json exists (tools/connections.py), its plates are
-added by kind (Plates sheet) with bolt, anchor rod and weld counts; the misc add applies to the frame only.
+added by kind (Plates sheet) with bolt, anchor rod and weld counts; the misc add applies to the frame only. When
+data/misc_estimate.json exists (tools/misc_steel.py), every row goes on the Misc sheet and the Summary adds the explicit misc
+weight to the counted total, with rows by guide tab (rows, qty in the tab's unit, lb; Stairs qty each by part). Weight per tab:
+total_lb (Manual Entry, Plate, Grating), total_lbs (Bent Plate), lb (Rail); Stairs and Bolts & Studs are priced each (no
+weight); Note Only rows (by others, or a category not present) are listed, not counted (a by-others rail shows its lb). The
+explicit misc and the misc add may overlap: a Summary note says so and the user decides.
 
-Reads data/model_members.json, data/not_counted.json, data/joists.json (optional), skel/*.json and verify/*.json
+Reads data/model_members.json, data/not_counted.json, data/joists.json and data/misc_estimate.json (optional), skel/*.json and verify/*.json
 (questions) and config.json "estimate": {"name": "<file stem>", "title": str, "levels": {level: category label},
-"misc_add": 0.20 (share of frame tonnage for misc not taken off), "assumptions": [[name, value, unit, basis]],
+"misc_add": 0.20 (share of frame tonnage for misc not taken off), "misc_add_on": false (default: the allowance is
+not added; a 0/1 cell on Assumptions turns it on), "assumptions": [[name, value, unit, basis]],
 "questions": [str]}. Writes out/<name>_estimate.xlsx (formulas; recalc with tools/recalc39.py) and prints the Python
 totals the formulas must reproduce.
 usage: python3 tools/estimate.py <set_dir>
@@ -36,6 +42,9 @@ CAMBER = re.compile(r"\bc\s*=\s*([^\s)]+)", re.I)
 JOIST_GIRDER = re.compile(r"^\d+[VB]?G\d+N[\d.]+[KF]?$")     # e.g. 44G8N8.5K, 60VG12N8.4K, 48G8N13.2F: depth G spaces N load
 KGM_TO_LBFT = 0.671969
 PAIR_TAIL = re.compile(r"(WBB|LLBB|SLBB|LLV|SLV|BB|TT|B-B).*$")     # back-to-back orientation and any spacing after it
+MISC_TABS = ("Manual Entry", "Plate", "Bent Plate", "Rail", "Stairs", "Grating", "Ladders", "Bolts & Studs", "Note Only")   # guide order
+NO_WEIGHT = ("Stairs", "Ladders", "Bolts & Studs", "Note Only")     # priced each or by height, or not counted
+STAIR_PARTS = ("tread", "landing", "flight")
 
 
 def shapes():
@@ -74,6 +83,30 @@ def lbft(size, table, units="imperial", sections=None):
     return None, "not in the AISC table"
 
 
+def misc_lb(r):
+    """Weight, lb, of a misc estimate row (tools/misc_steel.py): each guide tab names it differently (total_lb, total_lbs, lb);
+    None when not weighed or priced each. A Note Only rail keeps its lb: callers leave Note Only out of the count."""
+    return next((r[k] for k in ("total_lb", "total_lbs", "lb") if r.get(k) is not None), None)
+
+
+def misc_summary(misc, n):
+    """[(label, rows, qty or None, lb or None, formula filter on the Misc sheet with n rows)]: one per guide tab, Stairs by part."""
+    out = []
+    for t in sorted({x["tab"] for x in misc}, key=lambda t: (MISC_TABS.index(t) if t in MISC_TABS else len(MISC_TABS), t)):
+        parts = [None] if t != "Stairs" else sorted({x.get("part") or "" for x in misc if x["tab"] == t},
+                                                     key=lambda p: (STAIR_PARTS.index(p) if p in STAIR_PARTS else 9, p))
+        for p in parts:
+            sel = [x for x in misc if x["tab"] == t and p in (None, x.get("part") or "")]
+            units = {x.get("unit") for x in sel}
+            unit = units.pop() if len(units) == 1 and None not in units else None
+            hit = 'EXACT(Misc!$A$2:$A$%d,"%s")' % (n, t.replace('"', '""')) + \
+                ('*EXACT(Misc!$D$2:$D$%d,"%s")' % (n, p.replace('"', '""')) if p is not None else "")
+            out.append((f"Misc: {t}" + (f": {p}" if p else "") + (f" (qty {unit})" if unit else "") + (" (not counted)" if t == "Note Only" else ""),
+                        len(sel), sum(x.get("qty") or 0 for x in sel) if unit else None,
+                        None if t in NO_WEIGHT else sum(misc_lb(x) or 0 for x in sel), hit))
+    return out
+
+
 def category(m, levels):
     if JOIST_GIRDER.match(build3d.norm(m.get("size") or "")):
         return "Joist girders (supplier: counted, not weighed)"
@@ -90,7 +123,7 @@ def write_sheet(ws, header, rows, widths=None):
     for c in ws[1]:
         c.font = BOLD
     for r in rows:
-        ws.append(r)
+        ws.append([json.dumps(v) if isinstance(v, (dict, list)) else v for v in r])    # a structured value as text
     for row in ws.iter_rows(min_row=2):
         for c in row:
             c.font = FONT
@@ -99,7 +132,7 @@ def write_sheet(ws, header, rows, widths=None):
 
 
 def questions(sd):
-    """[(source, question)] from the skeleton readers, the region readers and config."""
+    """[(source, question)] from the skeleton readers, the region readers, the connection plan and misc steel."""
     out = []
     for f in sorted(glob.glob(os.path.join(sd, "skel", "*.json"))):
         for q in json.load(open(f)).get("questions") or []:
@@ -110,6 +143,15 @@ def questions(sd):
     cr = os.path.join(sd, "data", "conn_reasons.json")             # tools/conn_plan.py: what was not placed, and why
     if os.path.exists(cr):
         out += [("conn_plan", q) for q in json.load(open(cr)).get("questions") or []]
+    mq = os.path.join(sd, "data", "misc_questions.json")           # tools/misc_steel.py: RFIs, reader questions, missing values, assumed values
+    if os.path.exists(mq):
+        q = json.load(open(mq))
+        text = lambda r: r if isinstance(r, str) else r.get("question", json.dumps(r))
+        out += [("misc rfi", f"{r['id']}: {r['question']}") for r in q.get("rfi") or []]
+        out += [("misc", text(r)) for r in q.get("questions") or []]
+        out += [("misc not given", f"{r['id']}: {r.get('missing')} not given") for r in q.get("not_given") or []]
+        out += [("misc assumed", f"{a['name']} = {a['value']} {a.get('unit') or ''} (assumed, {a.get('source')}; {len(a.get('users') or [])} rows): confirm")
+                for a in q.get("assumed") or []]
     return out
 
 
@@ -117,7 +159,9 @@ def main(sd):
     J = lambda n: json.load(open(os.path.join(sd, n)))
     conf = J("config.json").get("estimate") or {}
     name, levels = conf.get("name") or os.path.basename(sd).strip("_"), conf.get("levels") or {}
-    assume = [["misc_add", conf.get("misc_add", 0.20), "share", "misc steel not taken off, as a share of frame tonnage (guide)"]] + \
+    on = 1 if conf.get("misc_add_on") else 0                       # user decision: off by default (the total is the explicit takeoff)
+    assume = [["misc_add", conf.get("misc_add", 0.20), "share", "misc steel not taken off, as a share of frame tonnage (guide)"],
+              ["misc_add_on", on, "0/1", "1 adds the misc allowance (misc_add x frame) to the total; 0 (default): the total is the explicit takeoff"]] + \
         [list(a) for a in conf.get("assumptions") or []]
     table, M = shapes(), J("data/model_members.json")
     units = J("config.json").get("units") or "imperial"
@@ -126,6 +170,7 @@ def main(sd):
     nc = J("data/not_counted.json") if os.path.exists(os.path.join(sd, "data", "not_counted.json")) else []
     nc = nc if isinstance(nc, list) else nc.get("rows") or []
     joists = (J("data/joists.json").get("joists") or []) if os.path.exists(os.path.join(sd, "data", "joists.json")) else []
+    misc = J("data/misc_estimate.json") if os.path.exists(os.path.join(sd, "data", "misc_estimate.json")) else []
     wb = Workbook()
     wb.calculation.fullCalcOnLoad = True
 
@@ -198,6 +243,15 @@ def main(sd):
         n_pl = len(cj["plates"]) + 1
         ww = wb.create_sheet("Welds")
         write_sheet(ww, ["Kind", "Fillet in", "Length ft"], [[w["kind"], w["size_in"], w["length_ft"]] for w in cj.get("weld_totals") or []], [26, 10, 12])
+    n_mx = len(misc) + 1
+    if misc:
+        wx = wb.create_sheet("Misc")
+        write_sheet(wx, ["Tab", "Id", "Category", "Part", "Description", "Size", "Unit", "Qty", "Length ft", "Weight lb", "Supply", "Design",
+                         "Flag", "Source"],
+                    [[x["tab"], x["id"], x.get("category") or "", x.get("part") or "", x.get("description") or "", x.get("size") or "",
+                      x.get("unit") or "", x.get("qty"), x.get("length_ft"), misc_lb(x), x.get("supply") or "", x.get("design") or "",
+                      x.get("flag") or "", x.get("source") or ""] for x in misc], [14, 22, 12, 9, 50, 18, 6, 9, 9, 10, 10, 10, 80, 80])
+    msum = misc_summary(misc, n_mx)
     wq = wb.create_sheet("Questions")
     write_sheet(wq, ["From", "Question"], [list(q) for q in qrows], [16, 160])
 
@@ -219,9 +273,20 @@ def main(sd):
         hit = 'EXACT(Plates!$B$2:$B$%d,"%s")' % (n_pl, k.replace('"', '""'))
         ws.append([f"Connections: {k}", f"=SUMPRODUCT(--{hit})", None, f"=SUMPRODUCT({hit}*Plates!$G$2:$G${n_pl})", f"=D{rr}/2000"])
     rc = r + len(kinds)                                             # last plate row (= r when there are none)
-    ws.append(["Total counted (frame + connections)", None, None, f"=SUM(D{r}:D{rc})", f"=D{rc + 1}/2000"])
-    ws.append(["Misc steel not taken off (misc_add x frame)", None, None, f"=D{r}*Assumptions!$B$2", f"=D{rc + 2}/2000"])
-    ws.append(["Total with misc add", None, None, f"=D{rc + 1}+D{rc + 2}", f"=D{rc + 3}/2000"])
+    if misc:
+        ws.append(["Misc steel taken off (explicit)", None, None,
+                   f'=SUMPRODUCT(NOT(EXACT(Misc!$A$2:$A${n_mx},"Note Only"))*Misc!$J$2:$J${n_mx})', f"=D{rc + 1}/2000"])
+    rt = ws.max_row + 1
+    ws.append(["Total counted (frame + connections + misc)" if misc else "Total counted (frame + connections)", None, None,
+               f"=SUM(D{r}:D{rc})" + (f"+D{rt - 1}" if misc else ""), f"=D{rt}/2000"])
+    ws.append(["Misc allowance (misc_add x frame, only when misc_add_on = 1)", None, None, f"=D{r}*Assumptions!$B$2*Assumptions!$B$3",
+               f"=D{rt + 1}/2000"])
+    bold = [3, r, rt]
+    ws.append(['="Note: the misc allowance is "&IF(Assumptions!$B$3=1,"ON","OFF")&" (Assumptions misc_add_on); with misc taken off '
+               'explicitly, turning it on may count misc twice"'])                # follows the toggle cell, not the config
+    bold.append(ws.max_row)
+    bold.append(ws.max_row + 1)
+    ws.append(["Total with the misc allowance (equals the counted total while it is off)", None, None, f"=D{rt}+D{rt + 1}", f"=D{ws.max_row + 1}/2000"])
     ws.append(["Unsized members (not weighed)", len(uns), round(sum(math.dist(m["p0"], m["p1"]) for m in uns), 1), None, None])
     ws.append(["Sized, not weighed (not in the AISC table)", sum(n for n, _, _ in unw.values()), round(sum(L for _, L, _ in unw.values()), 1), None, None])
     if joists:
@@ -230,12 +295,20 @@ def main(sd):
         ws.append(["Bolts (connections)", sum(b.get("n", 1) for b in cj.get("bolts") or []), None, None, None])
         ws.append(["Anchor rods", sum(a.get("n", 1) for a in cj.get("anchors") or []), None, None, None])
         ws.append(["Fillet weld length (ft, all sizes)", None, round(sum(w["length_ft"] for w in cj.get("weld_totals") or []), 1), None, None])
+    if misc:
+        ws.append(["Misc steel by guide tab (Misc sheet)", "Rows", "Qty", "Weight lb", "Tons"])
+        bold.append(ws.max_row)
+        for label, _, qty, lb, hit in msum:
+            rr = ws.max_row + 1
+            ws.append([label, f"=SUMPRODUCT(--{hit})", None if qty is None else f"=SUMPRODUCT({hit}*Misc!$H$2:$H${n_mx})",
+                       None if lb is None else f"=SUMPRODUCT({hit}*Misc!$J$2:$J${n_mx})", None if lb is None else f"=D{rr}/2000"])
+        ws.append(["Misc rows not weighed (lb not computed: see Flag)", sum(1 for x in misc if x["tab"] not in NO_WEIGHT and misc_lb(x) is None)])
     ws.append(["Questions for the RFI log", len(qrows)])
     for row in ws.iter_rows(min_row=4):
         for c in row:
             c.font = FONT
         row[2].number_format, row[3].number_format, row[4].number_format = "#,##0", "#,##0", "#,##0.0"
-    for c in ws[3] + ws[r] + ws[r + len(kinds) + 1] + ws[r + len(kinds) + 3]:
+    for c in (c for b in bold for c in ws[b]):
         c.font = BOLD
     ws.column_dimensions["A"].width = 46
     for col in "BCDE":
@@ -246,6 +319,7 @@ def main(sd):
     wb.save(path)
     frame = sum(v[2] for v in tot.values()) / 2000
     conn = sum(p["weight_lb"] for p in cj["plates"]) / 2000 if cj else 0.0
+    mx = sum(misc_lb(x) or 0 for x in misc if x["tab"] != "Note Only") / 2000
     print(path)
     for cat in cats:
         n, L, w = tot[cat]
@@ -253,8 +327,11 @@ def main(sd):
     if cj:
         print(f"  connections {conn:.1f} t ({len(cj['plates'])} plates, {sum(b.get('n', 1) for b in cj.get('bolts') or [])} bolts, "
               f"{sum(a.get('n', 1) for a in cj.get('anchors') or [])} anchor rods)")
-    print(f"  frame {frame:.1f} t + connections {conn:.1f} t = {frame + conn:.1f} t; with misc add {assume[0][1]:g} on the frame: "
-          f"{frame * (1 + assume[0][1]) + conn:.1f} t | unsized {len(uns)} "
+    for label, n, qty, lb, _ in msum:
+        print(f"  {label:40} {n:5d} rows" + ("" if qty is None else f" qty {qty:,.1f}") + ("" if lb is None else f" {lb:,.0f} lb"))
+    print(f"  frame {frame:.1f} t + connections {conn:.1f} t" + (f" + misc {mx:.1f} t" if misc else "") + f" = {frame + conn + mx:.1f} t; "
+          f"misc allowance {'ON' if on else 'OFF'} ({assume[0][1]:g} x frame{f' = {frame * assume[0][1]:.1f} t' if on else ''}): "
+          f"total {frame * (1 + assume[0][1] * on) + conn + mx:.1f} t | unsized {len(uns)} "
           f"({sum(math.dist(m['p0'], m['p1']) for m in uns):.0f} ft) | sized, not weighed {sum(n for n, _, _ in unw.values())} "
           f"{dict((k, v[0]) for k, v in unw.items())} | joists {len(joists)} | not counted {len(nc)} | questions {len(qrows)}")
     return tot

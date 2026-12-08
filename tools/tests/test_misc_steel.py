@@ -1,6 +1,7 @@
 import contextlib
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -177,7 +178,8 @@ class Grating(unittest.TestCase):
             self.assertEqual(z, {10.0, round(10 + 1 / 12, 3)})       # T/steel up by the 1 in bar depth
 
     def test_build_flags_questions_and_every_item_problem(self):
-        embed = {"id": "E1", "category": "stair", "shape": "none", "supply": "SSE", "design": "drawn", "basis": "printed", "source": "s"}
+        embed = {"id": "E1", "category": "other", "shape": "hatch", "hatch_ids": ["H1-9"], "levels": ["L1"], "supply": "SSE",
+                 "design": "drawn", "basis": "printed", "source": "s"}
         skew = lambda pg: pg.draw_line((200, 200), (260, 260), color=(0.5, 0.5, 0.5), width=0.3)
         with tempfile.TemporaryDirectory() as d:
             write_set(d, [dict(ITEM, count=3), embed], draw=skew)
@@ -188,7 +190,7 @@ class Grating(unittest.TestCase):
             self.assertEqual((row["sf"], len(J("misc_meshes.json"))), (150, 1))
             self.assertIn("count 3: drawn once", row["flag"])
             self.assertEqual([(x["item"], "not counted as hatch" in x["question"]) for x in q["questions"]], [("G1", True)])
-            self.assertEqual(q["not_built"], [{"id": "E1", "category": "stair"}])         # stairs: a later step
+            self.assertEqual(q["not_built"], [{"id": "E1", "category": "other"}])         # only grating hatch is measured
             write_set(d, [dict(ITEM, hatch_ids=["H1-5"]), dict(ITEM, id="G2", hatch_ids=["H1-6"])])
             out = io.StringIO()
             with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
@@ -317,7 +319,7 @@ class Core(unittest.TestCase):
              dict(CORE, id="S1", category="embed", part="headed studs", size='3/4" x 6"', shape="none", count=12),
              dict(CORE, id="P1", category="embed", part="washer plate on anchor rods", size="PL1/2", shape="point", pts=[[3, 3, 0]],
                   dims={"t_in": 0.5, "w_in": 8, "len_in": 12}),
-             dict(CORE, id="T1", category="stair", pts=[[0, 0, 10], [5, 0, 10]])]             # not built this round
+             dict(CORE, id="T1", shape="hatch", hatch_ids=["H1-0"])]                         # not built: hatch is grating only
         b = [dict(CORE, id="D1", pts=[[10.3, 0.2, 10.4], [0, 0, 10]])]                        # M1 again, other reader
         with tempfile.TemporaryDirectory() as d:
             core_set(d, {"a": a, "b": b}, frame)
@@ -390,7 +392,8 @@ class Core(unittest.TestCase):
                          (dict(it, levels=["L1", "L1"], pts=[[0, 0], [10, 0]]), "A1: a level listed twice"),
                          (dict(it, space="plan_pt", page="1"), "A1: plan_pt needs page as a whole number"),
                          (dict(it, category="bent_plate", size="PL1/4", dims={"girth_in": "GIRTH_IN"}),
-                          "A1: dims girth_in 'GIRTH_IN' names no assumed constant")):
+                          "A1: dims girth_in 'GIRTH_IN' names no assumed constant"),
+                         (dict(it, category="ladder", dims={"height_in": "LADDER_H"}), "A1: dims height_in 'LADDER_H' names no assumed constant")):
             with tempfile.TemporaryDirectory() as d:
                 core_set(d, {"a": [bad]})
                 with self.assertRaises(SystemExit), unittest.mock.patch.object(M, "tables", lambda: (SHAPES, PLF)), \
@@ -426,6 +429,117 @@ class Core(unittest.TestCase):
                          "b": [dict(CORE, id="B1", pts=[[0, 0, 10], [10, 0, 10]])]})
             out = run(d)
         self.assertEqual((out["questions"]["duplicates"], [m["supply"] for m in out["members"]]), ([{"id": "A1", "same_as": "B1"}], ["SSE"]))
+
+    def test_an_outline_from_another_corner_is_a_duplicate(self):
+        box = [[0, 0, 10], [8, 0, 10], [8, 6, 10], [0, 6, 10]]
+        pl = dict(CORE, part="cover plate", size="PL3/8", shape="outline")
+        pa = [[0, 30, 10], [8, 30, 10], [8, 36, 10]]                                            # an open run
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [dict(pl, id="PA", pts=box), dict(CORE, id="RA", shape="polyline", pts=pa)],
+                         "b": [dict(pl, id="PB", pts=box[2:] + box[:2]),                        # another start corner
+                               dict(pl, id="PC", pts=(box[1:] + box[:1])[::-1]),                # and reversed
+                               dict(CORE, id="RB", shape="polyline", pts=pa[1:] + pa[:1])]})     # a rotated run is another line
+            out = run(d)
+        self.assertEqual(out["questions"]["duplicates"], [{"id": "PB", "same_as": "PA"}, {"id": "PC", "same_as": "PA"}])
+        self.assertEqual([e["id"] for e in out["estimate"] if e["tab"] == "Plate"], ["PA"])
+
+    def test_plate_thickness_reads_hyphenated_fractions(self):
+        for size in ("PL1-1/4", "PL 1-1/4X14", "PL1 1/4"):
+            self.assertEqual(M.plate_t({"id": "X", "size": size}, {}, []), 1.25)
+
+    def test_sloped_pieces_take_their_true_length(self):
+        brace = dict(CORE, id="KB", part="knee brace", pts=[[0, 0, 10], [3, 0, 7]])                       # 45 deg, ft with Z
+        plan = dict(CORE, id="KP", part="kicker", space="plan_pt", page=1, pts=[[X0, Y0 + 5 * K], [X0 + 3 * K, Y0 + 5 * K]],
+                    dz_ft=[0.0, -3.0], levels=["L2"])                                                     # plan_pt + dz per point
+        steep = dict(CORE, id="ST", part="strut", pts=[[0, 9, 10], [1, 9, 4]])                            # steeper than 45 deg
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [brace, plan, steep]})
+            out = run(d)
+        mem, est = {m["name"]: m for m in out["members"]}, {e["id"]: e for e in out["estimate"]}
+        for iid in ("KB", "KP"):
+            self.assertEqual((mem[iid]["length_ft"], mem[iid]["weight_lb"]), (round(18 ** 0.5, 2), round(18 ** 0.5 * 10, 1)))
+            self.assertEqual((est[iid]["length_ft"], est[iid]["total_lb"]), (round(18 ** 0.5, 2), round(18 ** 0.5 * 10, 1)))
+        self.assertEqual((mem["KP"]["p0"][2], mem["KP"]["p1"][2]), (20.0, 17.0))
+        p, q = [[c * 0.3048 for c in mem["ST"][k]] for k in ("p0", "p1")]
+        L = math.dist(p, q)
+        mesh = next(m for m in out["meshes"] if m["name"] == "ST")["verts"]
+        along = [sum((v[i] - p[i]) * (q[i] - p[i]) / L for i in range(3)) for v in zip(mesh[::3], mesh[1::3], mesh[2::3])]
+        self.assertAlmostEqual(min(along), 0, places=3)                                    # section square to the axis
+        self.assertAlmostEqual(max(along), L, places=3)
+        self.assertEqual((mem["KB"]["kind"], mem["ST"]["kind"]), ("beam", "brace"))
+
+    def test_ladders_priced_by_height_or_each(self):
+        lad = dict(CORE, category="ladder", part="fixed ladder", size=None, dims={"w_in": 18})
+        a = [dict(lad, id="LD", pts=[[0, 0, 10], [0, 0, 22]]),                                          # drawn, plumb
+             dict(lad, id="LH", shape="none", count=2, levels=["L1", "L2"], dims={"height_in": 120}),     # 2 per level x 10 ft
+             dict(lad, id="LC", part="ladder with cage", shape="none", dims={}),                         # no height: each
+             dict(lad, id="LK", shape="none", dims={"height_in": 120, "cage": True}),                    # a cage in dims
+             dict(lad, id="LB", supply="by others", pts=[[5, 0, 10], [5, 0, 20]]),
+             dict(lad, id="LU", space="plan_pt", page=1, levels=["UPPER"], pts=[[X0, Y0], [X0, Y0]], dz_ft=[0, 12],
+                  dims={"height_in": 144})]                                                              # plumb, no T/steel: dims
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": a})
+            out = run(d)
+        est = {e["id"]: e for e in out["estimate"]}
+        self.assertEqual({i: (e["tab"], e["unit"], e["qty"], e["height_ft"]) for i, e in est.items()},
+                         {"LD": ("Ladders", "ft", 12.0, 12.0), "LH": ("Ladders", "ft", 40.0, 10.0), "LC": ("Ladders", "ea", 1, None),
+                          "LK": ("Ladders", "ft", 10.0, 10.0),
+                          "LB": ("Note Only", "ft", 10.0, 10.0), "LU": ("Ladders", "ft", 12.0, 12.0)})
+        for i in ("LC", "LK"):
+            self.assertIn("cage: not drawn or weighed", est[i]["flag"])
+        self.assertIn("height not given: priced each", est["LC"]["flag"])
+        self.assertIn("plumb ladder: rungs drawn along X", est["LD"]["flag"])
+        self.assertEqual(([m["name"] for m in out["meshes"]], out["members"]), (["LD"], []))         # by others, count only: not drawn
+        z = [c / 0.3048 for c in out["meshes"][0]["verts"][2::3]]
+        self.assertEqual((round(min(z), 3), round(max(z), 3)), (10.0, 22.0))
+
+    def test_deck_and_outlines_priced_by_area(self):
+        box = [[0, 0], [10, 0], [10, 5], [0, 5]]                                                         # 50 sf in plan
+        a = [dict(CORE, id="DK", category="deck", part="roof deck", size="1.5B20", shape="outline", pts=box),
+             dict(CORE, id="DD", category="deck", size="3VLI", shape="none", count=2, dims={"w_in": 120, "len_in": 60}),
+             dict(CORE, id="CP", part="checker plate", size="PL1/4", shape="outline", pts=[p + [10] for p in box]),
+             dict(CORE, id="PN", category="canopy", part="pan", size="18 GA", shape="outline", pts=box),
+             dict(CORE, id="SP", part="checker plate", size="PL1/4", shape="outline", pts=box, levels=["L2"]),   # on a slope
+             dict(CORE, id="LA", category="stair", part="landing", size=None, shape="outline", pts=box),
+             dict(CORE, id="GO", category="grating", part="grating", size="test", shape="outline", pts=box),    # not a hatch
+             dict(CORE, id="GB", category="grating", part="grating", size="test", shape="outline", pts=box,     # bars given
+                  dims={"bar": "1-1/2 x 3/16 @ 1 3/16", "cross_bar": "XBAR"}),
+             dict(CORE, id="BO", category="canopy", part="pan", size="18 GA", supply="by others", shape="outline", pts=box)]
+        plane = {"level": "L2", "area_ft": {"X": [-1, 11], "Y": [-1, 6]}, "z": [20.0, 0.75, 0.0]}         # rises 3 in 4 along X
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": a})
+            lv = json.load(open(os.path.join(d, "skel", "levels.json")))
+            json.dump(dict(lv, planes=[plane]), open(os.path.join(d, "skel", "levels.json"), "w"))
+            r = json.load(open(os.path.join(d, "misc", "a.json")))
+            r["assumed"].append({"name": "XBAR", "value": "1/4 sq @ 4", "unit": "in", "basis": "test"})
+            json.dump(r, open(os.path.join(d, "misc", "a.json"), "w"))
+            out = run(d)
+        est, q = {e["id"]: e for e in out["estimate"]}, out["questions"]
+        lbsf = round(M.lb_sf("1 1/2 x 3/16 @ 1 3/16", "1/4 sq @ 4"), 2)
+        self.assertEqual({i: (e["tab"], e["unit"], e["qty"], e.get("total_lb")) for i, e in est.items() if i[:3] != "not"},
+                         {"DK": ("Note Only", "SF", 50.0, None), "DD": ("Note Only", "SF", 100.0, None),
+                          "CP": ("Plate", "SF", 50.0, round(0.25 * 50 * 144 * M.LB_IN3, 1)), "PN": ("Note Only", "SF", 50.0, None),
+                          "SP": ("Plate", "SF", 62.5, round(0.25 * 62.5 * 144 * M.LB_IN3, 1)), "LA": ("Stairs", "ea", 1, None),
+                          "GO": ("Note Only", "SF", 50.0, None), "GB": ("Grating", "SF", 50.0, round(lbsf * 50.0)),
+                          "BO": ("Note Only", "SF", 50.0, None)})
+        self.assertEqual((est["DK"]["size"], est["CP"]["t_in"]), ("1.5B20", 0.25))
+        self.assertEqual((est["GB"]["type"], est["GB"]["lb_sf"], est["GB"]["sf"]), ("test", lbsf, 50.0))
+        self.assertIn("assumed XBAR = 1/4 sq @ 4", est["GB"]["flag"])
+        self.assertEqual(est["GB"]["description"], "grating, at L1, bearing bars 1-1/2 x 3/16 @ 1 3/16, cross bars 1/4 sq @ 4")
+        self.assertNotIn("no guide tab", est["GO"]["flag"])                                             # the Grating tab does
+        self.assertIn("deck: SF only, not weighed", est["DK"]["flag"])
+        self.assertEqual([(g["id"], g["missing"]) for g in q["not_given"]],
+                         [("PN", "a way to price it by area"), ("GO", "grating bar, cross_bar")])
+        self.assertEqual((q["bins"]["members"], q["bins"]["quantities"], q["bins"]["not_built"]), (2, 7, 0))
+        mesh = {m["name"]: m for m in out["meshes"]}
+        self.assertEqual(sorted(mesh), ["CP", "LA", "SP"])
+        self.assertEqual({round(c / 0.3048, 3) for c in mesh["CP"]["verts"][2::3]}, {10.0, round(10 + 0.25 / 12, 3)})   # on its outline
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"a": [dict(CORE, id="Z1", shape="outline", size="PL1/4", pts=[[0, 0], [5, 0], [10, 0]])]})
+            with self.assertRaises(SystemExit), unittest.mock.patch.object(M, "tables", lambda: (SHAPES, PLF)), \
+                    contextlib.redirect_stdout(io.StringIO()) as o:
+                M.main(d)
+            self.assertIn("item Z1: an outline of zero area", o.getvalue())
 
     def test_reader_names_are_unique(self):
         with tempfile.TemporaryDirectory() as d:
@@ -571,6 +685,79 @@ class Slopes(unittest.TestCase):
         self.assertFalse(any("ridge" in f for f in mem["R2 #0"]["flags"]))                         # split at the ridge: no flag
 
 
+STAIR = {"category": "stair", "part": "tread", "shape": "line", "space": "ft", "count": 1, "supply": "SSE", "design": "drawn",
+         "basis": "scaled", "source": "synthetic", "size": "PL3/16 pan", "pts": [[0, 0, 0], [11, 0, 6]]}
+
+
+class Stairs(unittest.TestCase):
+    def test_tread_count_from_dims_or_inferred_from_the_flight_height(self):
+        # the tread line runs walking surface to walking surface: treads + 1 risers
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"s": [dict(STAIR, id="T1", dims={"treads": 11, "going_in": 12, "rise_in": 6, "w_in": 44}),      # 12 risers
+                               dict(STAIR, id="T2", pts=[[0, 5, 0], [10, 5, 6.9167]], dims={}),          # 83 in, count not printed
+                               dict(STAIR, id="T3", shape="none", dims={}),                              # nothing to infer from
+                               dict(STAIR, id="T4", pts=[[0, 9, 0.9], [8, 9, 4.4]], dims={}),            # 42 in plus float noise
+                               dict(STAIR, id="T9", pts=[[0, 10, 0], [8, 10, 98.5 / 12]], dims={}),     # 98.5 in: 15 risers, not 14 at 7.04 in
+                               dict(STAIR, id="T5", pts=[[0, 12, 0], [1, 12, 0.5]], dims={}),            # 6 in: no tread
+                               dict(STAIR, id="T6", pts=[[0, 15, 0], [12, 15, 6]], dims={"treads": 12, "going_in": 12, "rise_in": 6}),
+                               dict(STAIR, id="T7", pts=[[0, 18, 0], [11.7, 18, 6]], dims={"treads": 11, "going_in": 12, "rise_in": 6}),
+                               dict(STAIR, id="T8", pts=[[0, 21, 0], [11.2, 21, 6.2]], dims={"treads": 11, "going_in": 12, "rise_in": 6}),
+                               dict(STAIR, id="F1", part="flight", size=None, shape="none", design="delegated", count=2)]})
+            out = run(d)
+        est = {e["id"]: e for e in out["estimate"]}
+        self.assertEqual((est["T1"]["tab"], est["T1"]["qty"]), ("Stairs", 11))
+        self.assertNotIn("tread arithmetic off", est["T1"]["flag"])
+        self.assertEqual(est["T2"]["qty"], 11)                                                  # 12 risers at 7 in max
+        self.assertIn("[estimate] 11 treads (12 risers) inferred from the 83 in height, walking surface to walking surface",
+                      est["T2"]["flag"])
+        self.assertEqual(est["T4"]["qty"], 5)                                                   # not 6: 42.00000000000001 in
+        self.assertEqual(est["T9"]["qty"], 14)                                                  # a riser never over MAX_RISER_IN
+        self.assertEqual([r["id"] for r in out["questions"]["rfi"]], ["T3", "T5"])
+        self.assertIn("a 6 in flight height gives no tread", out["questions"]["rfi"][1]["question"])
+        self.assertIn("tread arithmetic off: 12 x 12 in = 12.00 ft run vs 12.00 drawn; 13 risers x 6 in = 6.50 ft vs 6.00 drawn",
+                      est["T6"]["flag"])                                                        # nosing to nosing: a riser short
+        self.assertIn("tread arithmetic off", est["T7"]["flag"])                                # run 0.7 ft over: more than half a going
+        self.assertNotIn("tread arithmetic off", est["T8"]["flag"])                             # within half a step
+        self.assertEqual(est["F1"]["qty"], 2)
+        self.assertIn("[CRITICAL] delegated stair: priced as an assembly each (no sizes on the drawings)", est["F1"]["flag"])
+
+    def test_bad_values_by_others_and_delegated_members(self):
+        with tempfile.TemporaryDirectory() as d:
+            core_set(d, {"s": [dict(STAIR, id="V1", dims={"treads": "by arch", "going_in": 12, "rise_in": 6}),
+                               dict(STAIR, id="V2", dims={"treads": 11, "going_in": "12 in", "rise_in": "6-1/2", "w_in": "40 in"}),
+                               dict(STAIR, id="O1", supply="by others", dims={"treads": 11}),
+                               dict(STAIR, id="O2", part="flight", size=None, shape="none", design="delegated", supply="by others"),
+                               dict(STAIR, id="O3", part="stringer", size="W8X10", design="delegated", supply="by others",
+                                    pts=[[0, 25, 10], [8, 25, 16]]),
+                               dict(STAIR, id="D1", part="stringer", size="W8X10", design="delegated", pts=[[0, 20, 10], [8, 20, 16]]),
+                               dict(STAIR, id="D2", part="stringer", size=None, design="delegated", shape="none"),
+                               dict(STAIR, id="D3", design="delegated", dims={"treads": 11}),
+                               dict(STAIR, id="D4", part="stringer", size="not given", design="delegated", shape="none")]})
+            out = run(d)
+        est, q = {e["id"]: e for e in out["estimate"]}, out["questions"]
+        self.assertEqual({r["id"]: r["question"] for r in q["rfi"]},
+                         {"V2": "stair tread: dims going_in '12 in', dims rise_in '6-1/2', dims w_in '40 in' not a number"})
+        self.assertEqual(est["V1"]["qty"], 10)                                                   # 'by arch': inferred from the 72 in height
+        self.assertIn("tread count printed as 'by arch'", est["V1"]["flag"])
+        self.assertEqual((est["O1"]["tab"], est["O1"]["unit"], est["O1"]["qty"], est["O1"]["part"]), ("Note Only", "ea", 11, "tread"))
+        self.assertEqual((est["D1"]["tab"], est["D1"]["total_lb"]), ("Manual Entry", 100.0))         # a sized member is weighed
+        self.assertIn("delegated design", est["D1"]["flag"])
+        self.assertEqual([m["name"] for m in out["members"]], ["D1"])
+        self.assertEqual((est["D2"]["tab"], est["D2"]["qty"]), ("Stairs", 1))
+        self.assertEqual((est["D3"]["tab"], est["D3"]["qty"]), ("Stairs", 11))
+        self.assertNotIn("no sizes", est["D3"]["flag"])                                          # it has a size
+        self.assertEqual((est["D4"]["tab"], est["D4"]["qty"]), ("Stairs", 1))                       # a placeholder is no size
+        self.assertIn("(no sizes on the drawings)", est["D4"]["flag"])
+        self.assertEqual([(est[i]["tab"], est[i]["flag"]) for i in ("O2", "O3")], [("Note Only", ""), ("Note Only", "")])   # not priced
+        for k, v in (("treads", "N_TREADS"), ("going_in", "STEP_GOING"), ("rise_in", "STEP_RISE")):
+            with tempfile.TemporaryDirectory() as d:
+                core_set(d, {"s": [dict(STAIR, id="U1", dims={k: v})]})
+                with self.assertRaises(SystemExit), unittest.mock.patch.object(M, "tables", lambda: (SHAPES, PLF)), \
+                        contextlib.redirect_stdout(io.StringIO()) as o:
+                    M.main(d)
+                self.assertIn(f"item U1: dims {k} {v!r} names no assumed constant", o.getvalue())
+
+
 RAIL = {"category": "rail", "part": "guard", "size": "PIPE", "shape": "polyline", "space": "ft", "count": 1, "supply": "SSE",
         "design": "drawn", "basis": "scaled", "source": "synthetic", "dims": {"height_in": 42, "post_in": 48}}
 
@@ -626,8 +813,8 @@ class Rails(unittest.TestCase):
                       open(os.path.join(d, "misc", "r.json"), "w"))
             self.assertEqual(M.load(d, {"L1"})[1], ["r.json item W: rail part 'Wall Handrail' not one of " + str(M.RAIL_PARTS)])
         with tempfile.TemporaryDirectory() as d:                      # a not-built row may say VARIES for a rail-only dim
-            core_set(d, {"a": [dict(CORE, id="T1", category="stair", dims={"height_in": "VARIES"}, pts=[[0, 0, 10], [5, 0, 10]])]})
-            self.assertEqual(run(d)["questions"]["not_built"], [{"id": "T1", "category": "stair"}])
+            core_set(d, {"a": [dict(CORE, id="T1", shape="hatch", hatch_ids=["H1-0"], dims={"height_in": "VARIES"})]})
+            self.assertEqual(run(d)["questions"]["not_built"], [{"id": "T1", "category": "other"}])
         with tempfile.TemporaryDirectory() as d:
             core_set(d, {"a": [dict(RAIL, id="A1", size="PIPE1-1/2STD", pts=[[0, 0, 10], [10, 0, 10]])],
                          "b": [dict(RAIL, id="B1", size="PIPE1-1/2STD", part="handrail", pts=[[0, 0, 10], [10, 0, 10]])]})

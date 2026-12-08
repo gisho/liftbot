@@ -116,7 +116,7 @@ def main(sd):
     if M != json.loads(text):
         json.dump(M, open(path, "w"), indent=0)
     tops = tops_off_plane(M, planes)
-    tags = [m["name"] for m in M if "z_nominal" in m and any("T.O.S." in f for f in m["flags"])]
+    tags = [m["name"] for m in M if any(f.startswith(FLAG + "plane ") for f in m["flags"]) and any(f.startswith("T.O.S. offset") for f in m["flags"])]   # moved onto a plane
     rep = {"planes": [{"name": pl["name"], "level": pl["level"], "basis": pl.get("basis"), "ends": len(ends[pl["name"]]),
                        "z_range": [min(ends[pl["name"]]), max(ends[pl["name"]])] if ends[pl["name"]] else None,
                        "point_residuals_ft": [[*pt[:2], round(pt[2] - plane_z(pl, pt[0], pt[1]), 3)] for pt in pl.get("points", [])],

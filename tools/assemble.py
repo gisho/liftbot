@@ -27,11 +27,26 @@ import re
 import sys
 
 NO_SIZE = ("", "NOT GIVEN", "UNKNOWN", "?", "NONE", "NOT PRINTED")
-TOS_TAG = re.compile(r"\[\s*([+-])\s*(\d+)\s*'?\s*-?\s*(\d+(?:\s+\d+/\d+)?)?\s*\"?\s*\]")
+TOS_TAG = re.compile(r"\[\s*([+-])\s*(?=\d)(?:(\d+)\s*'\s*-?\s*)?(\d+(?:[\s-]+\d+/\d+)?|\d+/\d+)?\s*\"?\s*\]")   # no foot mark: inches
+
+
+def reader_tag(a):
+    """A region reader's own printed T.O.S. (answer field tos, signed ft-in from the level's T/steel) as a plan tag; it wins
+    over the ledger callout's. "" when there is none or TOS_TAG cannot read it (tos_unread flags that)."""
+    t = f"[{str(a.get('tos') or '').strip('[] ')}]"
+    return t + " " if TOS_TAG.fullmatch(t) else ""
+
+
+def tos_unread(a, st):
+    """Flag for a reader tos that TOS_TAG cannot read (left out of the callout, not guessed), counted in st."""
+    if not a.get("tos") or reader_tag(a):
+        return []
+    st["tos not read"] += 1
+    return [f"reader tos {a['tos']!r} not read (not a signed ft-in offset): check its top of steel"]
 
 
 def ft_in(sign, feet, inches):
-    v = int(feet) + (sum(float(eval(p)) for p in inches.split()) / 12 if inches else 0)   # "6 1/2" -> 6.5 in
+    v = int(feet or 0) + (sum(float(eval(p)) for p in inches.replace("-", " ").split()) / 12 if inches else 0)   # "6 1/2", "6-1/2" -> 6.5 in
     return -v if sign == "-" else v
 
 
@@ -109,7 +124,7 @@ def plan_members(S):
                 continue
             st[a["verdict"]] += 1
             r = rows.get(i)
-            flags = []
+            flags = tos_unread(a, st)
             if a["verdict"] == "fix" or r is None:
                 e, size = a.get("ends_pt"), a.get("size") or (r["size"] if r else None)
                 if r is None and size:
@@ -118,13 +133,13 @@ def plan_members(S):
                 lo, hi = map(float, r["ends"].split(".."))
                 f_ = float(r["line_pt"])
                 e, size = ([lo, f_, hi, f_] if r["orient"] == "h" else [f_, lo, f_, hi]), r["size"]
-            items.append({"id": i, "size": size, "e": e, "callout": r["callout"] if r else "", "verdict": a["verdict"],
+            items.append({"id": i, "size": size, "e": e, "callout": reader_tag(a) + (r["callout"] if r else ""), "verdict": a["verdict"],
                           "note": a.get("reason", ""), "flags": flags, "kind": "member"})
         for reg, k, a in added:
             st["added"] += 1
-            items.append({"id": f"{reg}+{k}", "size": a.get("size"), "e": a.get("ends_pt"), "callout": "", "verdict": "added",
+            items.append({"id": f"{reg}+{k}", "size": a.get("size"), "e": a.get("ends_pt"), "callout": reader_tag(a), "verdict": "added",
                           "note": a.get("note", ""), "kind": a.get("kind", "member"),
-                          "flags": [] if a.get("label_printed") else ["size inferred: not printed at the member"]})
+                          "flags": tos_unread(a, st) + ([] if a.get("label_printed") else ["size inferred: not printed at the member"])})
         for it in items:
             size = S.size(it["size"])
             e = it["e"]
@@ -140,6 +155,9 @@ def plan_members(S):
             (x0, y0), (x1, y1) = S.to_ft(v, e[0], e[1]), S.to_ft(v, e[2], e[3])
             tag = TOS_TAG.search(it["callout"] or "")
             dz = ft_in(*tag.groups()) if tag else 0.0
+            if not tag and re.search(r"\[\s*[+-]", it["callout"] or ""):   # a signed bracket the pattern cannot read: flagged, not guessed
+                st["tag not read"] += 1
+                it["flags"] = it["flags"] + [f"T.O.S. tag in {it['callout']!r} not read: check its top of steel"]
             for lvl in S.levels_for(p, v["view"]):
                 z = S.tos.get(lvl)
                 flags = list(it["flags"]) + ([] if size else ["size not given"])
@@ -359,6 +377,9 @@ def main(sd):
     json.dump(not_counted, open(os.path.join(sd, "data", "not_counted.json"), "w"), indent=1)
     for p, st in stats.items():
         print(f"p{p:02d}", dict(st))
+    n_tos, n_tag = (sum(st[k] for st in stats.values()) for k in ("tos not read", "tag not read"))
+    if n_tos or n_tag:
+        print(f"WARNING: {n_tos} reader tos values and {n_tag} signed callout tags not read: flagged, members left at their callout tag or level")
     print(f"copies resolved across sheets/views {n_dup}; rows replaced by reader-added members {len({r for r, _ in replaced})}; "
           f"outside their view's region {len(unowned)}; zero-length dropped {len(zero)}")
     n_dup_eo = sum("already in the model" in r["why"] for r in eo_skipped)

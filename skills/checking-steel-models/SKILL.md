@@ -33,6 +33,7 @@ Each check asks one question in a different way from how the model was built, an
 | Labels claimed once | Is each mark label on an elevation claimed by exactly one member, and does each member lie on a stroke? | Every label once, 0 members off strokes |
 | Merge gate | Did every region come back and answer every id exactly once? | All regions of the sheet |
 | Additive layer gate | Did adding a layer change the frame? | Frame outputs byte-identical with and without it |
+| Misc overlap | Does a misc piece lie on a frame member in plan (size and height ignored), or does a misc flag ask for a deduction? | Each height-near-zero or same-shape hit and each flag settled, or listed with its weight (`taking-off-misc-steel`) |
 | Reader checksum | Do piece counts per floor equal what the readers counted? | Equal on every floor |
 | Self-check asserts | Does each geometry helper give known answers on small cases? | Module runs clean |
 
@@ -66,6 +67,7 @@ Each check asks one question in a different way from how the model was built, an
 | A reader gate passes with fewer labels than members | Unlabelled pieces; list them as questions |
 | A strip of members missing along a sheet edge | The ledger extent clipped it; stroke coverage and the callout sweep both catch it |
 | Ramp members unreached although drawn on their girders | Support search compared heights across a slope; compare level labels |
+| A member rests on a beam a few inches above or below instead of its own posts | Its printed T.O.S. is only in a reader note; the answer needs `tos` |
 
 ## Closing honestly
 

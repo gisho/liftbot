@@ -1,8 +1,25 @@
 """Misc steel from the fixed misc reader schema (misc/<label>.json), so a set needs no per-set misc code.
 Built: grating (area re-measured from the plan hatch the reader cites, weight from the printed bar sizes) and the core:
-line, polyline, point and none items, in plan, frame ft or on an elevation; rails (category rail, part guard | handrail |
-wall handrail | guard+handrail) through tools/rails.py. Stair, ladder and deck rows and outlines wait for their own steps
-and are listed in not_built.
+line, polyline, outline, point and none items, in plan, frame ft or on an elevation; rails (category rail, part guard |
+handrail | wall handrail | guard+handrail) through tools/rails.py; stairs (treads, landings, flights and a delegated item
+with no size each on the Stairs tab, by others on Note Only with the same count; stringers and beams are members, a
+delegated one with a size weighed and flagged); ladders; deck and outlines by area. Only a hatch row of a category other
+than grating is listed in not_built (hatch is measured for grating only).
+Stair treads: one line per flight from the lower walking surface (floor or landing) to the upper landing's walking surface,
+so risers = treads + 1: checked as treads x going = plan run within half a going and (treads + 1) x rise = height within
+half a riser; treads not given are inferred, ceil(height / MAX_RISER_IN) - 1 (flagged; none inferred is RFI); a dims
+value that is not a number is RFI.
+Sloped pieces (knee braces, kickers): a line in ft with Z at each end, or plan_pt with dz_ft per point, is drawn and weighed
+at its true length; a steep piece that leans is kind brace (beam when no steeper than 45 deg, column when plumb).
+Ladders (category ladder): a line bottom to top (Z from ft, or the level + dz_ft) or a none row with dims height_in; one
+Ladders row priced by height (unit ft, qty the total, height_ft each), else each (unit ea, flagged); a cage (dims cage, or
+the part's words) is flagged, never drawn; a line with Z, dims w_in and count 1 is drawn as side rails and rungs.
+Areas: deck is Note Only SF (outline area, or dims w_in x len_in, x count; size the deck type; never weighed); an outline
+of any other category is a plate when its size is PL or it has dims t_in (Plate tab, t x SF x 144 x 0.2836 lb, drawn as a
+slab on the outline when one piece with Z); a grating outline with dims bar and cross_bar is a Grating row (SF x lb_sf,
+no areas); anything else is a Note Only SF row listed in not_given. SF is the true area when the
+outline's Z is known (a sloped level's planes, ft with Z, an elevation), else plan. A stair landing outline is priced
+each and drawn as a 1 in slab.
 Rails: size is the pipe (lb/ft from Shapes.csv); dims height_in and post_in (posts, or wall brackets, in plan), picket_in
 and picket ('1/2 sq', '5/8 rd') when there are pickets, wall 'left' | 'right' (walking from the first point) on a wall
 handrail; any of them, and any item's size, may name an assumed constant. A drawn rail missing one is RFI; a
@@ -38,10 +55,12 @@ there (perimeter steel past a plane's area_ft stays nominal: the plane should re
 ends sit on two planes across a ridge is flagged to be split there. Grating on a sloped level is drawn level
 and flagged (sf is plan area).
 Bins (each core item in one; asserted items = bins + duplicates + not_built; grating counts as quantities):
-  duplicates  every piece has the same category, size and line (ends within NEAR_FT; Z, else the level) as a piece of
+  duplicates  every piece has the same category, size and line (ends within NEAR_FT; Z, else the level; two outlines from
+              any corner, either way round) as a piece of
               another reader; a piece of a multi-level item that does is dropped and flagged. Readers that disagree on
               supply, design or count are a problem ('not stated' on the repeating row loses nothing)
-  quantities  by others, point, none, or count > 1 (a count > 1 line on a same-size frame member: that one is not added)
+  quantities  by others, point, none, or count > 1 (a count > 1 line on a same-size frame member: that one is not added);
+              stairs, ladders, deck and outlines (a drawn plate outline is in members)
   rfi         size not given or not weighable, or level not given
   in_model    every piece lies on a same-size frame member (parallel within PARALLEL_DEG, ends within
               NEAR_FT of its line and inside its span); a piece of a multi-level item that does is dropped
@@ -52,10 +71,11 @@ Writes (never a frame file):
                             estimated, basis, consumes, supply, design} + Grating: type, lb_sf, sf, total_lb, areas
                             [{hatch_id, page, view, sf_rows, sf_cols}] (a view whose owned region is null or elsewhere adds
                             0); Manual Entry: lb_ft, total_lb; Rail: unit lf, pipe_size, lines, lf, posts, pickets, lb;
-                            Plate: t_in, w_in, len_in, total_lb; Bent Plate: t_in, w_in (girth), len_in, lbs_each,
-                            total_lbs; Bolts & Studs: dia_len, grade; Note Only: supply "by others" (quantity kept, not
-                            priced, not drawn; a rail keeps its Rail fields) and one not_present row per category with no
-                            items
+                            Plate: t_in, w_in, len_in, total_lb (an outline: unit SF, qty = sf, w_in and len_in null);
+                            Bent Plate: t_in, w_in (girth), len_in, lbs_each, total_lbs; Bolts & Studs: dia_len, grade;
+                            Stairs: unit ea, part; Ladders: unit ft | ea, qty, height_ft; Note Only: supply "by others"
+                            (quantity kept, not priced, not drawn; a rail or ladder keeps its own fields), deck and
+                            unweighed outlines (unit SF, sf) and one not_present row per category with no items
   data/misc_meshes.json     viewer records {name, collection, kind, layer "misc", verts (m), faces}
   data/misc_members.json    member rows {name, kind, size, p0, p1, level, collection "Misc/<category>", category, part,
                             supply, design, basis, src, flags, length_ft, weight_lb, plate {t_in, w_in} or null}
@@ -94,19 +114,21 @@ SPACES = ("plan_pt", "elev_pt", "ft")
 ENUMS = {"supply": ("SSE", "by others", "sub", "not stated"), "design": ("drawn", "delegated"),
          "basis": ("printed", "scaled", "inferred")}
 DIMS = {"girth_in", "t_in", "w_in", "len_in", "height_in", "lines", "infill", "going_in", "rise_in", "treads", "bar", "cross_bar",
-        "post_in", "picket_in", "picket", "wall"}
+        "post_in", "picket_in", "picket", "wall", "cage"}
 REQUIRED = ("id", "category", "shape", "supply", "design", "basis", "source")
 LB_IN3 = 0.2836          # steel, as the guide's plate weight
 MIN_LINES, NEIGHBOUR_SHARE, PITCH_TOL = 10, 0.9, 0.03   # a hatch: 10+ lines, 90 % with a line one pitch away (3 % of it)
 ROWS_VS_COLS = 0.01
 LEFT_SHARE = 0.002       # same-pen line length a view leaves out of the hatch, as a share of what it counted
 OUTPUTS = ("misc_estimate.json", "misc_meshes.json", "misc_members.json", "misc_questions.json")
-NOT_BUILT = ("stair", "ladder", "deck")     # their own steps: stairs, ladders, deck
+MAX_RISER_IN = 7.0       # tread count inferred from a flight's height when the set does not print it (flagged estimate)
+STAIR_EA = ("tread", "landing", "flight")       # stair parts priced each on the Stairs tab (stringers, beams, posts are members)
 NEAR_FT = 1.0            # one line: a duplicate across readers, or a piece already in the frame
 PARALLEL_DEG = 10.0      # a piece square across a frame member is not that member
 RAIL_DIMS = ("height_in", "post_in", "picket_in", "picket")
-RESOLVED = ("girth_in", "t_in", "w_in", "len_in", "bar", "cross_bar") + RAIL_DIMS   # dims the builder reads; a name there
-# must be a declared assumed constant (the rail ones on rail rows only: other categories do not read them yet)
+RESOLVED = ("girth_in", "t_in", "w_in", "len_in", "bar", "cross_bar", "treads", "going_in", "rise_in") + RAIL_DIMS
+# dims the builder reads; a name there must be a declared assumed constant (the rail ones on rail rows only, and
+# height_in on ladders: no other category reads them)
 RAIL_PARTS = ("guard", "handrail", "wall handrail", "guard+handrail")
 NPTS = {"line": (2, 2), "polyline": (2, 10 ** 6), "point": (1, 1), "outline": (3, 10 ** 6)}
 ELEV_TOL = 0.15          # ft: an elevation's grid mark or datum off its fit
@@ -521,11 +543,10 @@ def lb_sf(bearing, cross):
     return sum(12 / s * d * t * LB_IN3 * 12 for d, t, s in (bar(bearing), bar(cross)))
 
 
-def grating(S, it, K, fams):
-    """(Grating-tab row, meshes, rfi rows, problems, {(page, view): owned region} of the views that measured hatch)."""
-    flags, problems, meshes, areas, rfi = list(it.get("flags") or []), [], [], [], []
-    others, n_ = it.get("supply") == "by others", it.get("count") or 1
-    dims, owned = {}, {}
+def grating_bars(it, K, flags):
+    """({bar, cross_bar}: the ones given that read as bars, assumed names resolved, problems): a stated value that is not
+    a bar is a problem."""
+    dims, problems = {}, []
     for k in ("bar", "cross_bar"):
         val = dim(it, k, K, flags)
         if val:
@@ -534,6 +555,15 @@ def grating(S, it, K, fams):
                 dims[k] = val
             except (ValueError, IndexError, ZeroDivisionError, AttributeError, TypeError):
                 problems.append(f"item {it['id']}: dims {k} {val!r} not like '1 1/2 x 3/16 @ 1 3/16' or '1/4 sq @ 4'")
+    return dims, problems
+
+
+def grating(S, it, K, fams):
+    """(Grating-tab row, meshes, rfi rows, problems, {(page, view): owned region} of the views that measured hatch)."""
+    flags, meshes, areas, rfi = list(it.get("flags") or []), [], [], []
+    others, n_ = it.get("supply") == "by others", it.get("count") or 1
+    dims, problems = grating_bars(it, K, flags)
+    owned = {}
     if len(dims) < 2 and not others:
         rfi.append({"id": it["id"], "question": f"grating {', '.join(k for k in ('bar', 'cross_bar') if k not in dims)} not given",
                     "source": it.get("source")})
@@ -666,12 +696,13 @@ def pieces(S, it, flags=None):
     return out
 
 
-def same_line(a, b):
+def same_line(a, b, closed=False):
     """Two pieces (level, points) are one line: every point within NEAR_FT in plan (either direction), Z within NEAR_FT
-    when both are known, the same level when not."""
+    when both are known, the same level when not. Two closed outlines also match from any start corner."""
     (la, p), (lb, q) = a, b
     close = lambda u, v: math.dist(u[:2], v[:2]) <= NEAR_FT and (abs(u[2] - v[2]) <= NEAR_FT if None not in (u[2], v[2]) else la == lb)
-    return len(p) == len(q) and any(all(map(close, p, r)) for r in (q, q[::-1]))
+    rs = [r[k:] + r[:k] for r in (q, q[::-1]) for k in range(len(q) if closed else 1)]
+    return len(p) == len(q) and any(all(map(close, p, r)) for r in rs)
 
 
 def on_member(a, b, m):
@@ -694,23 +725,42 @@ def plate_tw(it, K, flags):
     """(t, w) in of a plate item: a bent plate's thickness and girth, a flat plate's thickness and width; t from dims t_in,
     else the PL size. None when either is not given."""
     w = dim(it, "girth_in" if it["category"] == "bent_plate" else "w_in", K, flags)
-    t = dim(it, "t_in", K, flags)
-    if t is None:
-        m = re.match(r"PL\s*(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)", (it.get("size") or "").upper())   # PL1/4, PL 1 3/4X14
-        t = m and m.group(1)
+    t = plate_t(it, K, flags)
     try:
-        return (num(t), num(w)) if t is not None and w is not None and num(t) > 0 and num(w) > 0 else None
+        return (t, num(w)) if t and w is not None and num(w) > 0 else None
     except (ValueError, ZeroDivisionError):
         return None
 
 
-def tab_of(it):
+def plate_t(it, K, flags):
+    """A plate's thickness, in: dims t_in, else the PL size; None when not given."""
+    t = dim(it, "t_in", K, flags)
+    if t is None:
+        s = re.sub(r"(\d)\s*-\s*(\d+/\d+)", r"\1 \2", (it.get("size") or "").upper())     # PL1-1/4 as bar() reads it
+        m = re.match(r"PL\s*(\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?)", s)   # PL1/4, PL 1 3/4X14
+        t = m and m.group(1)
+    try:
+        return num(t) if t is not None and num(t) > 0 else None
+    except (ValueError, ZeroDivisionError):
+        return None
+
+
+def stair_ea(it, size):
+    """A stair item priced each: a tread run, landing or flight, or a delegated item with no size (a sized one is weighed)."""
+    return it["category"] == "stair" and (it.get("part") in STAIR_EA or it.get("design") == "delegated" and not size)
+
+
+def tab_of(it, size):
     if it.get("supply") == "by others":
         return "Note Only"
     if it["category"] == "bent_plate":
         return "Bent Plate"
     if it["category"] == "rail":
         return "Rail"
+    if stair_ea(it, size):
+        return "Stairs"
+    if it["category"] == "ladder":
+        return "Ladders"
     if (it.get("size") or "").upper().startswith("PL"):     # a plate on anchor rods is still a plate
         return "Plate"
     return "Bolts & Studs" if STUDS.search(it.get("part") or "") else "Manual Entry"
@@ -726,7 +776,7 @@ def row(it, tab, size, n, total_ft, tw, lb_ft, flags, consumes):
     plate dimension is not given."""
     each = total_ft / n if total_ft else None
     miss = None
-    if tab not in ("Note Only", "Bolts & Studs"):
+    if tab not in ("Note Only", "Bolts & Studs", "Ladders"):
         miss = "size" if size is None else "length" if not each else f"lb/ft of {size}" if tab == "Manual Entry" and not lb_ft \
             else "plate width or thickness" if tab in ("Plate", "Bent Plate") and not tw else None
     r = {"tab": tab, "id": it["id"], "category": it["category"], "size": it.get("size"), "unit": "ea", "qty": n,
@@ -747,6 +797,200 @@ def row(it, tab, size, n, total_ft, tw, lb_ft, flags, consumes):
     elif tab == "Bolts & Studs":
         r.update(dia_len=it.get("size"), grade=None)
     return r, miss
+
+
+def stair_out(out, it, tab, size, ps, count, K, flags, consumes):
+    """A Stairs-tab row (each; by others: Note Only, same count): a tread run (dims treads, going_in, rise_in, w_in; its
+    line from the lower walking surface to the upper landing's, so treads + 1 risers), a landing (w_in across its line), or
+    a delegated flight or landing (an assembly each, [CRITICAL]). A tread run's line is checked against treads x going
+    (plan) within half a going and (treads + 1) x rise (height) within half a riser; a treads value that is not a number
+    ('see arch.') is inferred as if not given, any other dims value that is not a number is RFI; drawn treads and landings are thin boxes on the misc layer."""
+    part, vals, bad = it.get("part") or "flight", [], []
+    for k in ("treads", "going_in", "rise_in", "w_in"):
+        v = dim(it, k, K, flags)
+        try:
+            vals.append(None if v is None else num(v))
+        except (ValueError, ZeroDivisionError):
+            if k == "treads":                                   # "see arch.": not printed here, so inferred below
+                flags.append(f"tread count printed as {v!r}")
+                vals.append(None)
+            else:
+                bad.append(f"dims {k} {v!r}")
+    if bad:                                                     # as inch_dim and rail_dims: named, never a crash
+        out["rfi"].append({"id": it["id"], "question": f"stair {part}: {', '.join(bad)} not a number", "source": it.get("source")})
+        out["bins"]["rfi"].append(it["id"])
+        return
+    treads, going, rise, w = vals
+    runs = [pts for _, pts in ps if all(p[2] is not None for p in pts)] or [None]
+    if part == "tread" and not treads:                          # count not given: infer from the flight height
+        h_in = round(abs(runs[0][-1][2] - runs[0][0][2]) * 12, 2) if runs[0] else 0  # float noise adds no tread; 98.5 in stays over 14 x 7
+        treads = math.ceil(h_in / MAX_RISER_IN) - 1
+        if treads < 1:
+            out["rfi"].append({"id": it["id"], "question": "stair tread run: tread count not given and " +
+                               (f"a {h_in:g} in flight height gives no tread" if h_in else "no flight height to infer it from"),
+                               "source": it.get("source")})
+            out["bins"]["rfi"].append(it["id"])
+            return
+        flags.append(f"[estimate] {treads} treads ({treads + 1} risers) inferred from the {h_in:g} in height, walking surface to "
+                     f"walking surface, at a {MAX_RISER_IN:g} in maximum riser (count not printed): question")
+    each = int(treads) if part == "tread" and treads else 1
+    qty = each * count * max(1, len(ps) or len(it.get("levels") or []) or 1)
+    if it.get("design") == "delegated" and tab != "Note Only":
+        flags.append("[CRITICAL] delegated stair: priced as an assembly each" + ("" if size else " (no sizes on the drawings)"))
+    if part == "tread" and treads and going and rise and runs[0]:
+        p, q = runs[0][0], runs[0][-1]
+        run_ft, h_ft = math.dist(p[:2], q[:2]), abs(q[2] - p[2])
+        if abs(run_ft - treads * going / 12) > going / 24 or abs(h_ft - (treads + 1) * rise / 12) > rise / 24:
+            flags.append(f"tread arithmetic off: {treads:g} x {going:g} in = {treads * going / 12:.2f} ft run vs {run_ft:.2f} drawn; "
+                         f"{treads + 1:g} risers x {rise:g} in = {(treads + 1) * rise / 12:.2f} ft vs {h_ft:.2f} drawn")
+    desc = ", ".join(x for x in (part, it.get("size"), f"{w:g} in wide" if w else None, f"{treads:g} treads @ {going:g} in going, {rise:g} in rise"
+                                 if part == "tread" and treads and going and rise else None) if x)
+    out["est"].append({"tab": tab, "id": it["id"], "category": "stair", "size": it.get("size"), "unit": "ea", "qty": qty, "length_ft": None,
+                       "description": desc, "source": it.get("source"), "flag": "; ".join(dict.fromkeys(flags)),
+                       "estimated": it.get("basis") != "printed" or any(f.startswith("assumed ") for f in flags), "basis": it.get("basis"),
+                       "consumes": consumes.get(it["id"], []), "supply": it.get("supply"), "design": it.get("design"), "part": part})
+    out["bins"]["quantities"].append(it["id"])
+    if it["shape"] == "outline" and it.get("supply") != "by others":   # a landing given as its outline: a 1 in plate on it
+        out["meshes"] += [slab_mesh(it["id"] + (f" #{k}" if len(runs) > 1 else ""), "Misc/stair", pts, 1.0)
+                          for k, pts in enumerate(r for r in runs if r)]
+        return
+    if it.get("supply") == "by others" or not w:
+        return
+    for k, pts in enumerate(r for r in runs if r):                 # draw: one box per tread, or the landing slab
+        p, q = pts[0], pts[-1]
+        ax = [q[i] - p[i] for i in range(2)] + [0.0]
+        L = math.hypot(*ax[:2])
+        if L < 0.1:
+            continue
+        ax = [a / L for a in ax]
+        uw, n = [-ax[1], ax[0], 0.0], int(treads) if part == "tread" and treads else 1
+        vs_all, fs_all = [], []
+        for j in range(n):
+            s = (j + 0.5) / n
+            c = [p[i] + (q[i] - p[i]) * s for i in range(3)]
+            vs, fs = connections.box(c, ax, uw, [0.0, 0.0, 1.0], (L / n) * 12 if part == "tread" else L * 12, w, 1.0)
+            fs_all += [[x + len(vs_all) for x in f] for f in fs]
+            vs_all += vs
+        out["meshes"].append({"name": it["id"] + (f" #{k}" if len(runs) > 1 else ""), "collection": "Misc/stair", "kind": "mesh",
+                              "layer": "misc", "verts": [round(c, 4) for v in vs_all for c in v], "faces": fs_all})
+
+
+def inch_dim(it, k, K, flags):
+    """dims[k] in inches (assumed names resolved), None when not given; a stated value that is not a length is flagged."""
+    v = dim(it, k, K, flags)
+    try:
+        return None if v is None else num(v)
+    except (ValueError, ZeroDivisionError):
+        flags.append(f"dims {k} {v!r} not a length in inches")
+        return None
+
+
+def ladder_out(out, it, tab, ps, count, K, flags, consumes):
+    """Ladders row priced by height (unit ft, qty the total, height_ft each) from each line's Z, bottom to top, else dims
+    height_in, else each (unit ea). A cage (dims cage, or the part's words) is flagged, not drawn or weighed. A drawn
+    ladder (a line with Z, dims w_in, count 1, not by others) is two side rails and rungs at 12 in on the misc layer; a
+    plumb one has no facing in the schema, so its rungs run along X (flagged)."""
+    hd, w = (inch_dim(it, k, K, flags) for k in ("height_in", "w_in"))
+    hd = hd and hd / 12
+    zs = [abs(pts[-1][2] - pts[0][2]) if it["shape"] == "line" and None not in (pts[0][2], pts[-1][2]) else None for _, pts in ps]
+    if hd and any(z and abs(z - hd) > 0.5 for z in zs):
+        flags.append(f"reader states height_in {hd * 12:g}; drawn {', '.join(f'{z:.2f}' for z in zs if z)} ft")
+    hs = [z if z and z > 0.01 else hd for z in zs] or [hd] * max(1, len(it.get("levels") or []))
+    n, total = count * len(hs), None if None in hs else count * sum(hs)
+    flags += [] if total else ["height not given: priced each"]
+    if (it.get("dims") or {}).get("cage") or re.search(r"(?i)\bcage", it.get("part") or ""):
+        flags.append("cage: not drawn or weighed (price it with the ladder)")
+    lines = [pts for _, pts in ps if it["shape"] == "line" and None not in (pts[0][2], pts[-1][2]) and math.dist(pts[0], pts[-1]) > 0.1]
+    drawn = lines if tab == "Ladders" and count == 1 and w else []
+    if any(math.dist(p[:2], q[:2]) < 0.1 for p, q in drawn):
+        flags.append("plumb ladder: rungs drawn along X (the schema gives no facing)")
+    r, _ = row(it, tab, it.get("size"), n, total, None, None, flags, consumes)
+    r.update(unit="ft" if total else "ea", qty=round(total, 1) if total else n, height_ft=r["length_ft"])
+    out["est"].append(r)
+    out["bins"]["quantities"].append(it["id"])
+    for k, (p, q) in enumerate(drawn):
+        L = math.dist(p, q)
+        ax, run = [(q[i] - p[i]) / L for i in range(3)], math.dist(p[:2], q[:2])
+        uw = [-(q[1] - p[1]) / run, (q[0] - p[0]) / run, 0.0] if run >= 0.1 else [1.0, 0.0, 0.0]   # across the climb, level
+        uh = connections.unit(connections.cross(ax, uw))
+        at = lambda s, off: [p[i] + (q[i] - p[i]) * s + uw[i] * off / 12 for i in range(3)]
+        # ponytail: 3/8 x 2 1/2 rails and 3/4 rungs are for the picture only; the ladder is priced, not weighed
+        parts = [connections.box(at(0.5, s * w / 2), ax, uw, uh, L * 12, 0.375, 2.5) for s in (-1, 1)]
+        parts += [connections.box(at((j + 0.5) / max(1, round(L)), 0), uw, ax, uh, w, 0.75, 0.75) for j in range(max(1, round(L)))]
+        vs_all, fs_all = [], []
+        for vs, fs in parts:
+            fs_all += [[x + len(vs_all) for x in f] for f in fs]
+            vs_all += vs
+        out["meshes"].append({"name": it["id"] + (f" #{k}" if len(drawn) > 1 else ""), "collection": "Misc/ladder", "kind": "mesh",
+                              "layer": "misc", "verts": [round(c, 4) for v in vs_all for c in v], "faces": fs_all})
+
+
+def varea(pts):
+    """Vector area of a closed outline, ft2: its length is the area (true when every Z is known, else in plan), its
+    direction the normal (right hand round the points)."""
+    q = pts if all(p[2] is not None for p in pts) else [[p[0], p[1], 0.0] for p in pts]
+    return [sum(a[i] * b[j] - a[j] * b[i] for a, b in zip(q, q[1:] + q[:1])) / 2 for i, j in ((1, 2), (2, 0), (0, 1))]
+
+
+def slab_mesh(name, coll, pts, t_in):
+    """Mesh record of a plate t_in thick lying on its outline (ft, Z known), lifted t/2 along its normal (the upward one)."""
+    n = varea(pts)
+    n = connections.unit([-c for c in n] if n[2] < 0 else n)
+    # ponytail: connections.slab caps a convex outline; an L or U outline draws its caps wrong (area and weight are right)
+    vs, fs = connections.slab([[p[i] + n[i] * t_in / 24 for i in range(3)] for p in pts], n, t_in)
+    return {"name": name, "collection": coll, "kind": "mesh", "layer": "misc", "verts": [round(c, 4) for v in vs for c in v], "faces": fs}
+
+
+def area_out(out, it, tab, ps, count, K, flags, consumes):
+    """Deck and outlines, priced by area: SF from each outline (true area when its Z is known, else plan) x count, or a
+    deck's dims w_in x len_in per piece. A plate (PL size or dims t_in) is weighed, t x SF x 144 x LB_IN3, on the Plate
+    tab and drawn as a slab when it is one piece with Z (count 1, not by others); deck is Note Only, never weighed;
+    grating with dims bar and cross_bar is SF x lb_sf on the Grating tab; anything else is an SF row on Note Only and
+    listed in not_given."""
+    deck, grate = it["category"] == "deck", it["category"] == "grating"
+    plate = not deck and not grate and ((it.get("size") or "").upper().startswith("PL") or
+                                        (it.get("dims") or {}).get("t_in") is not None)
+    t = plate_t(it, K, flags) if plate else None
+    bars, pr = grating_bars(it, K, flags) if grate else ({}, [])
+    out["problems"] += pr
+    lbsf = round(lb_sf(bars["bar"], bars["cross_bar"]), 2) if len(bars) == 2 else None
+    tab = "Note Only" if tab == "Note Only" else "Plate" if plate else "Grating" if lbsf else "Note Only"
+    if it["shape"] == "outline":
+        areas = [math.hypot(*varea(pts)) for _, pts in ps]
+        if any(a < 0.01 for a in areas):
+            out["problems"].append(f"item {it['id']}: an outline of zero area")
+            return
+        sf = count * sum(areas)
+    else:
+        w, ln = (inch_dim(it, k, K, flags) for k in ("w_in", "len_in"))
+        sf = w and ln and count * (len(ps) or max(1, len(it.get("levels") or []))) * w * ln / 144
+    miss = "area (an outline, or dims w_in and len_in)" if not sf else "plate thickness" if plate and not t else None
+    others = it.get("supply") == "by others"
+    if deck:
+        flags.append("deck: SF only, not weighed (supplier's quote)")
+    elif grate and not lbsf and not others:
+        flags.append("SF only: grating bar sizes not given, so not weighed")
+        miss = miss or "grating " + ", ".join(k for k in ("bar", "cross_bar") if k not in bars)
+    elif not plate and not grate and not others:
+        flags.append("SF only: not a plate, so not weighed (no guide tab prices it by area)")
+        miss = miss or "a way to price it by area"
+    miss = None if others else miss                  # by others: not priced here, as the core Note Only rows
+    r, _ = row(it, "Note Only", it.get("size"), count, None, None, None, flags + ([f"lb not computed: {miss} not given"] if miss and plate else []),
+               consumes)
+    r.update(tab=tab, unit="SF", qty=sf and round(sf, 1), sf=sf and round(sf, 1))
+    if tab == "Plate":
+        r.update(t_in=t, w_in=None, len_in=None, total_lb=round(t * sf * 144 * LB_IN3, 1) if t and sf else None)
+    elif tab == "Grating":                           # a hatch grating row's fields, less the measured areas
+        r.update(type=it.get("size") or it.get("part"), lb_sf=lbsf, total_lb=round(lbsf * r["sf"]),
+                 description=", ".join(x for x in (r["description"], f"bearing bars {bars['bar']}",
+                                                   f"cross bars {bars['cross_bar']}") if x))
+    out["est"].append(r)
+    if miss:
+        out["not_given"].append({"id": it["id"], "missing": miss, "source": it.get("source")})
+    drawn = tab == "Plate" and t and count == 1 and it["shape"] == "outline" and all(p[2] is not None for _, pts in ps for p in pts)
+    out["bins"]["members" if drawn else "quantities"].append(it["id"])
+    for k, (lv, pts) in enumerate(ps if drawn else []):
+        out["meshes"].append(slab_mesh(it["id"] + (f" {lv}" if lv and len(ps) > 1 else ""), f"Misc/{it['category']}", pts, t))
 
 
 def rail_dims(it, K, flags):
@@ -830,7 +1074,8 @@ def build(S, items, K, frame, shapes, plf, consumes):
         flags = list(it.get("flags") or [])
         sz = assumed(it["id"], it.get("size"), K, flags)                    # a size may name an assumed constant
         it = dict(it, size=None if sz is None else str(sz))
-        size, tab = S.size(it["size"]), tab_of(it)
+        size = S.size(it["size"])
+        tab = tab_of(it, size)
         try:
             ps = [] if it["shape"] == "none" else pieces(S, it, flags)
         except ValueError as e:
@@ -839,11 +1084,12 @@ def build(S, items, K, frame, shapes, plf, consumes):
         if ps and it.get("space") == "elev_pt":
             assumed(it["id"], S.elev[(it["reader"], str(it["view"]))][1], K, flags)
         count, key = it.get("count") or 1, build3d.norm(size or "")
-        if it["shape"] in ("line", "polyline") and any(plen(pts[i:i + 2]) < 0.01 for _, pts in ps for i in range(len(pts) - 1)):
+        if it["shape"] in ("line", "polyline") and it["category"] != "ladder" and \
+                any(plen(pts[i:i + 2]) < 0.01 for _, pts in ps for i in range(len(pts) - 1)):     # a plumb ladder with no Z is priced
             out["problems"].append(f"item {it['id']}: a segment of zero length (a point item is shape point)")
             continue
-        same = [next((k[4] for k in kept if k[0] != it["reader"] and k[1:3] == (it["category"], key) and same_line(p, k[3])), None)
-                for p in ps]
+        same = [next((k[4] for k in kept if k[0] != it["reader"] and k[1:3] == (it["category"], key) and
+                      same_line(p, k[3], it["shape"] == k[4]["shape"] == "outline")), None) for p in ps]
         for o in {o["id"]: o for o in same if o}.values():
             a, b = sig(o), sig(it)
             if a != b and not (a[1:] == b[1:] and b[0] == "not stated"):        # this row's 'not stated' loses nothing
@@ -856,6 +1102,17 @@ def build(S, items, K, frame, shapes, plf, consumes):
             continue
         flags += [f"{lv} already listed as {o['id']} ({o['reader']}): not added" for (lv, _), o in zip(ps, same) if o]
         ps = [p for p, o in zip(ps, same) if not o]
+        if stair_ea(it, size):                   # by others too: its count is kept on Note Only
+            stair_out(out, it, tab, size, ps, count, K, flags, consumes)
+            continue
+        if it["category"] == "stair" and it["design"] == "delegated" and tab != "Note Only":
+            flags.append("delegated design: weighed at the printed size (the stair designer may change it)")
+        if it["category"] == "ladder":
+            ladder_out(out, it, tab, ps, count, K, flags, consumes)
+            continue
+        if it["category"] == "deck" or it["shape"] == "outline":
+            area_out(out, it, tab, ps, count, K, flags, consumes)
+            continue
         tw = plate_tw(it, K, flags) if it["category"] == "bent_plate" or (size or "").startswith("PL") else None
         rs = rail_dims(it, K, flags) if it["category"] == "rail" else None
         quantity = it["supply"] == "by others" or it["shape"] in ("point", "none") or count > 1
@@ -914,8 +1171,9 @@ def build(S, items, K, frame, shapes, plf, consumes):
         for lv, pts in drawn:
             for k, (p, q) in enumerate(zip(pts, pts[1:])):
                 name = it["id"] + (f" {lv}" if lv and len(it.get("levels") or []) > 1 else "") + (f" #{k}" if len(pts) > 2 else "")
-                L = math.dist(p, q)
-                m = {"name": name, "kind": "column" if abs(q[2] - p[2]) > math.dist(p[:2], q[:2]) else "beam", "size": size,
+                L, run, rise = math.dist(p, q), math.dist(p[:2], q[:2]), abs(q[2] - p[2])
+                # a steep piece that leans is a brace: build3d's column frame keeps the section on X, which shears it
+                m = {"name": name, "kind": "beam" if rise <= run else "column" if run <= 0.02 * rise else "brace", "size": size,
                      "p0": [round(c, 3) for c in p], "p1": [round(c, 3) for c in q], "level": lv, "collection": f"Misc/{it['category']}",
                      "category": it["category"], "part": it.get("part"), "supply": it["supply"], "design": it["design"],
                      "basis": it["basis"], "src": it.get("source"), "flags": flags, "length_ft": round(L, 2),
@@ -958,9 +1216,12 @@ def main(sd):
     problems += gates or []
     K, kp = constants(readers, S.conf)
     problems += kp
-    items = [dict(it, reader=r["reader"]) for r in readers for it in r.get("items", [])]
+    text = lambda v: ", ".join(str(x) for x in v.values()) if isinstance(v, dict) else "; ".join(map(str, v)) if isinstance(v, list) else v
+    items = [dict(it, reader=r["reader"], **{k: text(it[k]) for k in ("source", "scope_note") if isinstance(it.get(k), (dict, list))})
+             for r in readers for it in r.get("items", [])]          # a reader that wrote source as {sheet, tile, detail}: one text
     problems += [f"item {it['id']}: dims {k} {v!r} names no assumed constant" for it in items for k, v in (it.get("dims") or {}).items()
-                 if k in RESOLVED and (k not in RAIL_DIMS or it.get("category") == "rail") and isinstance(v, str)
+                 if k in RESOLVED and (k not in RAIL_DIMS or it.get("category") == "rail" or (k, it.get("category")) == ("height_in", "ladder"))
+                 and isinstance(v, str)
                  and re.fullmatch(r"[A-Z][A-Z0-9_]*", v) and v not in K]
     S.elev, lines = {}, grid_lines(sd) if any(r.get("elevations") for r in readers) else {}
     for r in readers if not problems else []:
@@ -979,7 +1240,7 @@ def main(sd):
         pdf = fitz.open(S.conf["pdf"])                   # only hatch items need the PDF
         return hatch_families(pdf[page - 1]) if 1 <= page <= len(pdf) else []
     grat = [it for it in items if it.get("category") == "grating" and it.get("shape") == "hatch"]
-    later = [it for it in items if it not in grat and (it.get("category") in NOT_BUILT or it.get("shape") in ("outline", "hatch"))]
+    later = [it for it in items if it not in grat and it.get("shape") == "hatch"]     # only grating hatch is measured
     core = [it for it in items if it not in grat and it not in later]
     est, meshes, rfi, res = [], [], [], None
     if not problems:
@@ -1034,7 +1295,7 @@ def main(sd):
     for name, data in out.items():
         json.dump(data, open(os.path.join(sd, "data", name), "w"), **({"separators": (",", ":")} if name == "misc_meshes.json" else {"indent": 1}))
     for e in est:
-        if e["category"] != "grating" or "sf" not in e:
+        if e["category"] != "grating" or "areas" not in e:
             continue
         print(f"{e['id']} ({e['tab']}): {e['sf']:,} sf" + (f" x {e['lb_sf']} lb/sf = {e['total_lb']:,} lb" if e.get("lb_sf") else
                                                          "" if e["tab"] == "Note Only" else ", lb/sf not computed")

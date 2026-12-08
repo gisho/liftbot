@@ -82,7 +82,9 @@ class Elevations(unittest.TestCase):
             planes = [dict(RIDGE[0], level="Roof"), dict(RIDGE[0], area_ft={"X": [100, 130], "Y": [0, 10]})]
             json.dump({"levels": [], "planes": planes}, open(os.path.join(sd, "skel", "levels.json"), "w"))
             elevations.main(sd)
-            notes = [p["note"] for p in json.load(open(os.path.join(sd, "check", "elevations.json")))["planes"]]
+            rep = json.load(open(os.path.join(sd, "check", "elevations.json")))
+            notes = [p["note"] for p in rep["planes"]]
+            self.assertEqual(rep["tos_tags_overwritten"], [])                  # the tagged beam is inside no plane: its tag stands
             self.assertEqual(notes, ["level 'Roof' matches no member", "no R beam or brace end inside area_ft "
                                      "(X along the numbered grids, Y along the lettered)"])
 
@@ -108,10 +110,12 @@ class Elevations(unittest.TestCase):
             supports.HERE = sd
             supports.main()
             nominal = [open(os.path.join(sd, "data", f)).read() for f in ("supports.json", "hanging.json")]
-            json.dump({"levels": [], "planes": RIDGE}, open(os.path.join(sd, "skel", "levels.json"), "w"))
+            planes = [dict(pl, basis="printed T.O.S. spots") for pl in RIDGE]   # a basis naming T.O.S. is not a printed tag
+            json.dump({"levels": [], "planes": planes}, open(os.path.join(sd, "skel", "levels.json"), "w"))
             elevations.main(sd)
             once = open(path, "rb").read()
             self.assertNotEqual(once, before)
+            self.assertEqual(json.load(open(os.path.join(sd, "check", "elevations.json")))["tos_tags_overwritten"], ["tag"])
             elevations.main(sd)
             self.assertEqual(open(path, "rb").read(), once)
             supports.main()
