@@ -13,7 +13,7 @@ Skills: `skills/reading-steel-drawing-sets`, `building-steel-frame-models`, `che
 | Regions | workflow `.claude/workflows/steel-region-readers.js` `{dir, member_strokes, groups}` | reader answers (a member with its own printed T.O.S. carries `tos`, signed ft-in from its level; Assemble applies it) |
 | Gate | `tools/reader_gate.py <set> <result.json>` | `verify/*.json`; every id answered once |
 | Read check | `tools/check_reads.py <set>` | reader geometry against drawn strokes |
-| Assemble | `tools/assemble.py <set>` (fixed reader schema; optional `data/extra_members.json` for set-specific additions; `elevation_only` rows of `skel/braced_frames.json` that have a size and six coordinates become members in collection "Elevation only", as a column only when plumb) | `data/model_members.json`; `data/not_counted.json` lists every row not used and why (unsized, missing coordinate, already in the model) |
+| Assemble | `tools/assemble.py <set>` (fixed reader schema; `elevation_only` rows of `skel/braced_frames.json` that have a size and six coordinates become members in collection "Elevation only", as a column only when plumb) | `data/model_members.json`; `data/not_counted.json` lists every row not used and why (unsized, missing coordinate, already in the model) |
 | Overlay | `tools/overlay.py <set>` | members drawn back on each plan sheet |
 | Column webs | `tools/column_webs.py <set>` (config `column_symbols`: pages, stroke) | web direction per column from the plan I symbols (assemble reads it) |
 | Supports | `tools/supports.py <set>` | support topology on nominal levels; on a level with `planes`, an end meets columns and frame braces at its plane z first |
