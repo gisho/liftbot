@@ -14,6 +14,9 @@ A drawing set is read twice. Scripts read everything the vector and text layers 
 - **Prepare each sheet once**: tiles for the readers, text with positions, and vector segments with their stroke width. Stroke width is a class (main members, light members and accessories, underlay), and the widths in use change between sheet types, so measure them per sheet before filtering on them.
 - **Build a ledger: one row per callout tied to one drawn line, with an id.** Drawn lines with no callout get their own ids. Freeze the ledger before any reader sees it. The ids are row numbers, so re-running the extraction after readers have answered orphans every answer.
 - **Set the ledger's plan extent to the drawing area before freezing.** An extent estimated from where member strokes cluster cuts off a thinly drawn strip at the sheet edge, and its callouts reach neither a ledger row nor a reader region. Compare the ledger against one run over the whole sheet: every extra row is a callout the readers will never see.
+- **Column sizes printed beside the columns are not ledger rows.** One set printed every column's size at 45 degrees beside it, about a hundred per sheet. Send them to their own file (`angled_column_labels`) as a check on the column schedule. Labels printed at a shallow angle or upright still reach the ledger: tell readers that a size with no stud count beside a column symbol is a label.
+- **A light stroke width that secondary beams share with joists and dimension lines takes callouts but is not listed.** Tie callouts on it, and list unlabeled lines only in the heavy widths (`unlabeled_w`), so every floor gets the same list.
+- **A wall outline drawn in the member weight beside a row of labelled beams takes their callouts.** One long line that is the nearest for several callouts gives each of them up to its own shorter segment. An outline drawn in panel-length pieces still takes one callout each: readers move those rows to the beam, and the outline then shows as uncovered strokes with no reader ruling.
 - **Read rotated and tagged text as whole lines from the PDF library, not from a plain text dump.** A plain dump clips rotated digits (a force tag loses its first digit) and splits a rotated callout into fragments, so members on a skewed grid line never reach the ledger.
 - **A tag belongs to a member only by a stated geometric rule**: parallel to it, within a set distance of its line, nearer one end than the other. Write the rule in the script, count the unclaimed tags per sheet, and look at them.
 - **Read force tags as text spans, and require the drawn box where tags are boxed numbers.** A tag can share a text line with a callout ("100 W410x39 (11)"); a bare number is a tag only inside its box, since stud counts and dimensions are numbers too.
@@ -34,8 +37,23 @@ A drawing set is read twice. Scripts read everything the vector and text layers 
 - **Compare verdicts across floors once all are read.** The same plan line read as a cantilever tip on one floor and as a drafting overrun on another is a finding. Settle it with one geometric rule for all floors and send the underlying question to the engineer.
 - **A second reader of the same sheet is worth its cost only where no script can check the first.** For elevation sheets a script gate (every mark label claimed by exactly one member, every member lying on a drawn stroke) replaced the duplicate reader.
 - **Readers of a private drawing set get no web access.** Search queries leak project details.
+- **State the datum of every per-member height in the brief before the first reader runs.** Region readers measured low roof and bump-out roof heights from the main level's top of steel, while the levels reader gave those views levels of their own; the two together would have set that steel 6 ft low. One datum per view, written down, and the level table made to match it.
+- **A reader's answers exist only in its final return.** Stopping a batch loses every reader still working. Launch by level, save and gate each batch, and keep each reader to one region where regions are large.
+- **Settle the readers' rules on a pilot and write them into the brief** (ends to support centrelines, what is a column label, wall outline, braces drawn as stubs, where an unsized piece takes its size from) before the bulk: every floor then gets the same treatment.
 - **Grey framing is not automatically existing.** One set drew new platform framing in grey at the member stroke width with its sizes printed, and on other sheets an existing building in grey under a printed note naming it. Decide each grey line by what is printed at it (a size callout, an existing-building note, the legend's text style for existing work), not by its tone, and say which decided.
 - **Bracing markers and stacked members are not corrections.** Readers add plan bracing markers (VXB and the like) and members stacked on one plan line at another height (HI over LO). A marker is not a member, since the braces come from the elevations. A stacked member is a second member. Neither replaces the ledger row on that line.
+
+## Joists
+
+Joists and joist girders are counted by designation and drawn length, not weighed: the joist supplier prices them. `tools/joists.py` counts them from two sources and writes each joist once.
+
+- **Drawn lines, by config.** Where joists have their own look (a thin width, tick marks at the panel points), a line spec per sheet group counts them by script: page, view, stroke width, ticks or not, direction. A sheet that draws some joists without ticks (a low roof beside a floor) needs its own spec.
+- **Reader rows.** Where joists share a member stroke width, they are ledger or unlabeled rows: the region reader removes each one and names its designation in the reason ("joist 24K5 bay 4-5"). A removed row that says joist with no designation is not counted, so put that rule in the brief.
+- **Count joists, not strokes.** A joist is often two strokes on one line (a full line and a shorter one, or a line with two end pieces), and a joist that crosses a match line is drawn on both sheets. Counting rows gave about twice the low-roof joists on one set and 72 joists twice on another. Merge strokes that overlap on a line, and give each joist to the sheet that owns its midpoint.
+- **Labels.** A label printed on a joist is that joist's. A label with a typical note ("typ this bay") stands for its bay. Where a mark stands for a zone with no typical note printed (roof marks on one set), the tool takes the nearest label in the bay and flags it as assumed: say so in the report. A trailing letter on a mark proves nothing: one set labelled single joists with an unlettered mark and whole corner bays with a lettered one. The count and length do not depend on the label.
+- **Lines that look like joists.** A grid-line dash that crosses two tick marks reads as a short joist, and a wall, joint or zone line with ticks as a very long one. Set the minimum length above the dash length and keep the maximum; comparing joists per level across like floors found about 30 false joists per level this way.
+- **Joist girders** are one per label, tied to the line the label sits on, counted once where two sheets label the same girder. Where they are ledger rows they are already in the model: do not count them again.
+- **The schedule reader** (`skel/joists.json`) gives what each mark means: type, depth, seat, bridging, and who supplies what at the joist ends. A weight is taken only when the set prints it.
 
 ## Elevations and details
 
@@ -72,11 +90,15 @@ A drawing set is read twice. Scripts read everything the vector and text layers 
 | A reader's delta lists things the model has | Delta computed against an older model |
 | Same line treated differently from floor to floor | Per-floor verdicts never compared |
 | Tips or ends half a foot too long | Extraction padded an unsupported end and the pad was never removed |
+| A row of perimeter beams each several bays long | Their callouts tied to the wall outline drawn in the member weight |
+| Low roof or canopy steel a storey off, or twice offset | Member heights measured from one datum and the view given a level with another |
+| Hundreds of ledger rows that are one size with no stud count | Column labels printed beside the columns |
 
 ## Cost
 
-- **Agent reading is the cost.** One skeleton reader per concern ran at roughly 0.3-0.5M tokens. Region readers ran at about 80k tokens per region of about 40 ledger rows. Anything a script can settle (tag ties, plan extent, unlabeled strokes, sheet transforms from drawn grid lines) should be settled before a reader sees the region, and the reader asked only the rest.
-- **Reuse the saved workflow scripts** (`.claude/workflows/steel-skeleton-read.js`, `steel-region-readers.js`) and a brief with the set's sheet map; pass the set folder as an argument. Rewritten prompts drift in schema, and schema drift costs assembly code.
+- **Agent reading is the cost.** One skeleton reader per concern ran at roughly 0.3-0.5M tokens. Region readers ran at about 80k tokens per region of about 40 ledger rows, and at about 3,000 tokens per id on dense small-scale plans where most rows needed their ends moved to the support centrelines. Anything a script can settle (tag ties, plan extent, unlabeled strokes, sheet transforms from drawn grid lines) should be settled before a reader sees the region, and the reader asked only the rest.
+- **Reuse the saved workflow scripts** (`.claude/workflows/steel-skeleton-read.js`, `steel-region-readers.js`) and a brief with the set's sheet map; pass the set folder as an argument. Rewritten prompts drift in schema, and schema drift costs assembly code. To add one reader to a set already read, or to redo a failed one, pass `only` to the skeleton workflow instead of running all of them.
+- **After editing a workflow file, launch it by its script path and read the launch summary.** A launch by name ran the copy from before the edit, which started every reader on a finished set; it was stopped before it overwrote the skeleton files.
 
 ## Provenance
 

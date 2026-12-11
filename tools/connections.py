@@ -311,16 +311,17 @@ class Builder:
         for b in self.plan.get("base_plates", []):
             c = self.by[b["column"]]
             centre = add(c["p0"], [0, 0, -b["t_in"] / 2 / 12])
+            u, v = ([1.0, 0, 0], [0, 1.0, 0]) if c.get("web") == "x" else ([0, 1.0, 0], [1.0, 0, 0])   # N runs along the column depth
             self.record(f"base plate {c['name']}", "base plates", c["name"], "a", b["t_in"], b["N_in"] * b["B_in"],
                         {"N_in": b["N_in"], "B_in": b["B_in"]}, b.get("flags", []),
-                        box(centre, [1.0, 0, 0], [0, 1.0, 0], [0, 0, 1.0], b["N_in"], b["B_in"], b["t_in"]))
+                        box(centre, u, v, [0, 0, 1.0], b["N_in"], b["B_in"], b["t_in"]))
             a = b.get("anchors")
             if a and a.get("n"):                                   # rods at the corners (and mid-sides past four), inset by edge
                 ex, ey = b["N_in"] / 2 - a.get("edge_in", 2.0), b["B_in"] / 2 - a.get("edge_in", 2.0)
                 spots = [(ex, ey), (-ex, ey), (-ex, -ey), (ex, -ey), (0, ey), (0, -ey), (ex, 0), (-ex, 0)][: a["n"]]
                 length = a.get("embed_in", 12.0) + b["t_in"] + 2.0
                 for k, (dx, dy) in enumerate(spots):
-                    ctr = add(c["p0"], [dx / 12, dy / 12, (2.0 - length / 2) / 12])
+                    ctr = add(c["p0"], [(u[0] * dx + v[0] * dy) / 12, (u[1] * dx + v[1] * dy) / 12, (2.0 - length / 2) / 12])
                     self.mesh(f"anchor {c['name']} {k}", "Connections/anchor rods", "connections",
                               box(ctr, [0, 0, 1.0], [1.0, 0, 0], [0, 1.0, 0], length, a["d_in"], a["d_in"]))
                 self.anchors.append({"column": c["name"], "n": a["n"], "d_in": a["d_in"], "embed_in": a.get("embed_in"),

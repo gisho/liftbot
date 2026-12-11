@@ -16,13 +16,15 @@ def beam(name, p0, p1, level="L1", page=1):
     return {"name": name, "kind": "beam", "size": "W12X26", "level": level, "page": page, "p0": p0, "p1": p1}
 
 
-def sweep(segments, tags, plans=True):
+def sweep(segments, tags, plans=True, texts=(), members=()):
     """One synthetic sheet: B1 at Y=0, B2 at Y=10 (X 0..20 ft), B3 at X=0; X9 on another level and page."""
     with tempfile.TemporaryDirectory() as sd:
         for d in ("data", "skel"):
             os.makedirs(os.path.join(sd, d))
         doc = fitz.open()
-        doc.new_page(width=500, height=400)
+        page = doc.new_page(width=500, height=400)
+        for x, y, text in texts:
+            page.insert_text((x, y), text, fontsize=6)
         doc.save(os.path.join(sd, "set.pdf"))
         W = lambda name, obj: json.dump(obj, open(os.path.join(sd, name), "w"))
         conf = {"pdf": os.path.join(sd, "set.pdf"), "end_tags": {"pages": {"1": ["L1"]}, "notes_x": 450}}
@@ -32,7 +34,7 @@ def sweep(segments, tags, plans=True):
         # offset transform: x = 50 + 10 X, y = 350 - 10 Y (Y runs up the page)
         W("skel/grids.json", {"sheets": [{"page": 1, "view": 1, "transform": {"ox": 50, "oy": 350, "kx": 10, "ky": 10}}]})
         W("data/model_members.json", [beam("B1", [0, 0, 0], [20, 0, 0]), beam("B2", [0, 10, 0], [20, 10, 0]),
-                                      beam("B3", [0, 0, 0], [0, 10, 0]), beam("X9", [0, 5, 0], [20, 5, 0], "L9", 2)])
+                                      beam("B3", [0, 0, 0], [0, 10, 0]), beam("X9", [0, 5, 0], [20, 5, 0], "L9", 2), *members])
         W("data/end_tags.json", tags)
         W("data/end_tags_orphans.json", [])
         W("data/p01.json", {"segments": segments})
@@ -56,6 +58,12 @@ class StrokesAndUntaggedBeams(unittest.TestCase):
         self.assertEqual(out["uncovered_strokes"], [[60.0, 300.0, 240.0, 300.0, 18.0]])
         self.assertEqual(out["untagged_beams"], ["B2", "B3"])
         self.assertEqual(out["notes"], [])
+
+    def test_a_size_beside_a_same_size_column_is_its_label(self):
+        label = [(150, 290, "W14X90")]                                   # at X 10, Y 6: 4 ft from both beams' size, no W14X90 beam
+        col = {"name": "C1", "kind": "column", "size": "W14X90", "level": None, "p0": [11, 6, 0], "p1": [11, 6, 12]}
+        self.assertEqual([u["text"] for u in sweep(SEGS, {}, texts=label)["unclaimed_callouts"]], ["W14X90"])
+        self.assertEqual(sweep(SEGS, {}, texts=label, members=[col])["unclaimed_callouts"], [])
 
     def test_noise_lists_become_notes(self):
         hatch = [[1.0, 60, 340 - 7 * i, 240, 340 - 7 * i] for i in range(4)]    # 4 off-member strokes vs 1 on B1

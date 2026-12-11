@@ -1,8 +1,8 @@
 export const meta = {
   name: 'steel-skeleton-read',
-  description: 'Steel drawing set: six skeleton readers (grids and transforms, levels, columns, connections, frames, notes) writing one fixed schema',
-  whenToUse: 'After tools/pdf_prep.py and a BRIEF.md with the sheet map exist in the set folder. args: {dir: "<absolute set folder>"}',
-  phases: [{ title: 'Read', detail: '6 readers, one concern each' }],
+  description: 'Steel drawing set: seven skeleton readers (grids and transforms, levels, columns, connections, frames, notes, joist schedules) writing one fixed schema',
+  whenToUse: 'After tools/pdf_prep.py and a BRIEF.md with the sheet map exist in the set folder. args: {dir: "<absolute set folder>", only: ["levels", ...] (optional: run only these readers, e.g. after a failed run or to add one to a set already read; each is told to reuse the scratch files of the earlier run)}',
+  phases: [{ title: 'Read', detail: 'up to 7 readers, one concern each' }],
 }
 // Schema is fixed so tools can assemble any set without per-set code. Frame: X along the numbered grids, Y along the
 // lettered grids, origin at the first numbered / first lettered grid intersection, feet, Z up from the lowest floor datum.
@@ -24,7 +24,11 @@ const TASKS = [
   S({frames: {type: 'array', items: {type: 'object'}}, braces: {type: 'array', items: {type: 'object'}}, elevation_only: {type: 'array', items: {type: 'object'}}}, ['frames', 'braces', 'elevation_only'])],
  ['notes', `Task (skel/notes.json): general notes and plan notes: design basis and code editions, material grades by shape, deck and studs, camber, bolt and weld standards, connection design responsibility and default forces, delegated design items and items by others / misc. metals (stairs, canopies, screens, platforms), galvanizing / paint / fireproofing, and everything an estimator needs about scope. scope: [{item, value, basis, sources}]. Quote the governing note with sheet/tile.`,
   S({design_basis: {type: 'object'}, materials: {type: 'array', items: {type: 'object'}}, connection_rules: {type: 'array', items: {type: 'object'}}, scope: {type: 'array', items: {type: 'object'}}}, ['design_basis', 'materials', 'connection_rules', 'scope'])],
+ ['joists', `Task (skel/joists.json): the joist and joist girder schedules, key plans, load profiles and notes (open-web joists, composite joists, joist girders). A script (tools/joists.py) counts the drawn joists, so do not count them: give what each mark means. designations: one row per mark or designation the plans use [{designation (exactly as the plans label it, e.g. 24K5, 36CJ1, J-3A, RG6), kind: "joist"|"composite joist"|"joist girder"|"other", type (the series or standard designation the schedule gives for a mark, or "special"), depth_in, span_ft (if the schedule prints one), lb_ft (ONLY a weight the set prints; never from memory), seat: the bearing seat depth and type as printed, loads (the design loads or the load profile the schedule cites), bridging (rows and type if given per mark), camber, quantity (ONLY if the schedule prints one), where (levels / sheets that use it), src: {sheet, tile, basis: printed|scaled|inferred}}]. bridging: the general bridging rules [{where, type, rows, size, src}]. supply: who designs and supplies the joists, joist girders and bridging, and what the steel fabricator provides at joist ends and bearings (connection plates, seats, stabilizer plates, bolts), each with the governing quote [{item, by, quote, src}]. rules: spacing, bearing lengths, extended ends, special profiles, joist substitutes, deflection and anything else an estimator needs [{item, value, src}]. A set with no joists returns empty lists and says where it looked; a schedule sheet the plans cite that is not in the set is a question.`,
+  S({designations: {type: 'array', items: {type: 'object'}}, bridging: {type: 'array', items: {type: 'object'}}, supply: {type: 'array', items: {type: 'object'}}, rules: {type: 'array', items: {type: 'object'}}}, ['designations', 'bridging', 'supply', 'rules'])],
 ]
+const RUN = Array.isArray(args.only) ? TASKS.filter(([k]) => args.only.includes(k)) : TASKS
+const AGAIN = Array.isArray(args.only) ? `\nOther readers have run on this set before. Their finished results are in ${DIR}/skel/ (use them as checks), and scratch files of an earlier run of your own task may be in ${DIR}/agents/<task>/ (scripts, logs, fits, crops): read them first and reuse what you can verify instead of starting over.` : ''
 phase('Read')
-const res = await parallel(TASKS.map(([k, t, schema]) => () => agent(`${COMMON}\n\n${t}`, {label: k, phase: 'Read', schema})))
-return Object.fromEntries(TASKS.map(([k], i) => [k, res[i]]))
+const res = await parallel(RUN.map(([k, t, schema]) => () => agent(`${COMMON}${AGAIN}\n\n${t}`, {label: k, phase: 'Read', schema})))
+return Object.fromEntries(RUN.map(([k], i) => [k, res[i]]))

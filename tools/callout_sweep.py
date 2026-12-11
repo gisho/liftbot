@@ -1,7 +1,7 @@
 """Drawing -> model: every size designation printed on a plan (any text span, even inside a longer line) must have a model
 member of that size within REACH pt, and every force tag left unplaced by tools/end_tags.py must have some member within
 FAR pt (a tag beside no member is what a missed member looks like). Also every drawn stroke of the sheet's member width
-(config "plans" member_w +-0.05 pt, at least MIN_FT long, midpoint inside plan_box and left of notes_x) must lie within
+(config "plans" unlabeled_w, else member_w, +-0.05 pt, at least MIN_FT long, midpoint inside plan_box and left of notes_x) must lie within
 ON pt of a member, and every plan beam read on the sheet should carry an end tag at one end at least. Lists that would
 be noise are replaced by a sheet note: most member-width strokes on no member (member_w is a hatch or hairline width
 there), no beam on the sheet tagged (end_tags read none), no plans member_w (stroke check skipped).
@@ -40,6 +40,8 @@ def main(sd):
     for p, levels in cfg["pages"].items():
         p = int(p)
         mine = [m for m in M if m.get("level") in levels or m.get("page") == p]
+        cols = [m for m in M if m["kind"] == "column"]              # a size printed beside a column is that column's label
+        # ponytail: this also hides a missing beam whose size equals a column within REACH; split by stud count if that bites
         unclaimed, far = [], []
         for text, box, _ in ET.spans(conf["pdf"], p):
             mt = SHAPE.match(norm(text))
@@ -48,7 +50,7 @@ def main(sd):
                 continue
             v = ET.view_of(views, p, cx, cy, split)
             size = mt.group(1).upper()
-            d = [seg_dist(cx, cy, ET.to_pt(v, *m["p0"][:2]), ET.to_pt(v, *m["p1"][:2])) for m in mine if norm(m["size"] or "") == size]
+            d = [seg_dist(cx, cy, ET.to_pt(v, *m["p0"][:2]), ET.to_pt(v, *m["p1"][:2])) for m in mine + cols if norm(m["size"] or "") == size]
             if not d or min(d) > REACH:
                 unclaimed.append({"text": text, "pt": [round(cx), round(cy)], "nearest_same_size_pt": round(min(d)) if d else None})
         for o in (o for o in orphans if o["page"] == p):
@@ -64,7 +66,7 @@ def main(sd):
             proj = {id(v): [(ET.to_pt(v, *m["p0"][:2]), ET.to_pt(v, *m["p1"][:2])) for m in mine] for v in views[p]}
             for w, x0, y0, x1, y1 in json.load(open(os.path.join(sd, "data", f"p{p:02d}.json")))["segments"]:
                 mx, my, ft = (x0 + x1) / 2, (y0 + y1) / 2, math.hypot(x1 - x0, y1 - y0) * pc["ft_per_pt"]
-                if all(abs(w - mw) > 0.05 for mw in ledger.widths(pc["member_w"])) or ft < MIN_FT or mx > cfg.get("notes_x", 1e9) or \
+                if all(abs(w - mw) > 0.05 for mw in ledger.widths(pc.get("unlabeled_w", pc["member_w"]))) or ft < MIN_FT or mx > cfg.get("notes_x", 1e9) or \
                         not (pb[0] <= mx <= pb[2] and pb[1] <= my <= pb[3]):
                     continue
                 tested += 1
@@ -74,7 +76,7 @@ def main(sd):
         untagged = [b for b in beams if not any(T.get(b, {}).get(e) for e in "ab")]
         print(f"p{p:02d}: {len(unclaimed)} callouts with no same-size member within {REACH:.0f} pt; "
               f"{len(far)} unplaced tags beside no member {[o['text'] for o in far][:6]}; "
-              f"{len(strokes)} of {tested} {pc.get('member_w')} pt strokes on no member ({sum(s[4] for s in strokes):.0f} ft); "
+              f"{len(strokes)} of {tested} {pc.get('unlabeled_w', pc.get('member_w'))} pt strokes on no member ({sum(s[4] for s in strokes):.0f} ft); "
               f"{len(untagged)} of {len(beams)} plan beams with no end tag")
         if tested and len(strokes) > tested / 2:
             notes.append(f"{len(strokes)} of {tested} strokes on no member: {pc['member_w']} pt is likely a hatch or hairline "

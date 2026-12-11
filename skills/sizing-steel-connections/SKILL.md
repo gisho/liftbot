@@ -56,9 +56,10 @@ Connections come after the frame is final (members, supports, true elevations, e
 | False axial or compression tags of 1 to 6 | detail bubble labels (A1 to E6) matched the tag pattern |
 | A schedule mark placed fewer times than its quantity | its printed size has a trailing note and did not parse |
 | Hundreds of base plates with no mark | posts standing on steel, or the column reader missed the marks |
+| Base plates overlap at paired columns (an expansion joint) | a rectangular plate drawn with its long side across the column depth: the long side runs along the web |
 | A large no-tab class of one shape | a member type the database has no S1 row for (angles, pairs): decide its connection or count it |
 | Bolt count equal to the number of tabs | groups counted instead of bolts |
 
 ## Provenance
 
-Distilled from connections on five drawing sets, including two at once through the shared plan tool: one with printed minimums, a base plate schedule and delegated design, and one whose connection, detail and schedule sheets were missing so every size came from the database.
+Distilled from connections on six drawing sets, three of them through the shared plan tool: one whose column schedule prints every base plate by column size (each mark placed in its scheduled quantity), and two at once: one with printed minimums, a base plate schedule and delegated design, and one whose connection, detail and schedule sheets were missing so every size came from the database.

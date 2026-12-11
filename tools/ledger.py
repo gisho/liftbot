@@ -9,7 +9,10 @@ Reads <set>/config.json and <set>/data/pNN.json (tools/pdf_prep.py). Writes <set
 unlabeled_pNN.csv, orphan_tags_pNN.csv.
 config: {"units": "imperial"|"metric", "plans": {"11": {"ft_per_pt": 0.1111, "member_w": 1.8 (or a list when the
          sheet draws members in two weights, e.g. [1.99, 0.99]), "level": "L2",
-         "area": "A", "plan_box": [x0, y0, x1, y1] (required: the drawing area)}}}
+         "area": "A", "plan_box": [x0, y0, x1, y1] (required: the drawing area), "angled_column_labels": true (a sheet
+         that prints each column's size at an angle beside it: those go to column_labels_pNN.csv, not to ledger rows),
+         "unlabeled_w": [0.84] (the member_w widths whose lines without a callout are listed; default all of member_w.
+         Leave out a light width that joists or dimension lines share: its lines still take callouts)}}}
 usage: python3 tools/ledger.py <set_dir> [page ...]
 """
 import csv
@@ -84,6 +87,40 @@ def callouts(lines):
     return out
 
 
+def tie_lines(cs, members):
+    """Member line index per callout (None: no line): the nearest parallel line within NEAR that the callout sits along.
+    A line that is the nearest for several callouts (a wall outline drawn in the member weight beside a row of labelled
+    beams) gives each of them up to the shortest of its other lines that is nobody's nearest, when it has one: a line
+    at least as long as the callout's text and well shorter than the shared line (a stub or an equal twin line is not it)."""
+    cands, text_len = [], []
+    span = lambda i: abs(members[i][3] - members[i][1]) + abs(members[i][4] - members[i][2])
+    for c in cs:
+        x0, y0, x1, y1 = c["box"]
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        orient = "h" if abs(c["dir"][0]) >= 0.9 else "v" if abs(c["dir"][1]) >= 0.9 else None
+        text_len.append(max(x1 - x0, y1 - y0))
+        found = []
+        for i, s in enumerate(members):
+            if orient is None or axis_of(s) != orient:
+                continue
+            lo, hi, d, along = ((min(s[1], s[3]), max(s[1], s[3]), abs(s[2] - cy), cx) if orient == "h" else
+                                (min(s[2], s[4]), max(s[2], s[4]), abs(s[1] - cx), cy))
+            if d <= NEAR and lo - 3 <= along <= hi + 3:
+                found.append((d, i))
+        cands.append([i for _, i in sorted(found)])
+    first = [c[0] for c in cands if c]
+    ties, moved = [], set()
+    for c, t_len in zip(cands, text_len):
+        tie = c[0] if c else None
+        if tie is not None and first.count(tie) > 1:
+            free = [i for i in c[1:] if i not in first and i not in moved and t_len <= span(i) < 0.8 * span(c[0])]
+            if free:
+                tie = min(free, key=span)
+                moved.add(tie)
+        ties.append(tie)
+    return ties
+
+
 def plan_extent(members, pad=20.0):
     xs = sorted(v for s in members for v in (s[1], s[3]))
     ys = sorted(v for s in members for v in (s[2], s[4]))
@@ -102,12 +139,12 @@ def ledger(set_dir, page, cfg):
     box = cfg["plan_box"]
     inside = lambda x, y: box[0] <= x <= box[2] and box[1] <= y <= box[3]
     tags = [l for l in data["lines"] if re.fullmatch(r"<\d+>|\(\d+\)|\[\d+\]|\(C=[^)]+\)|c=\S+", l["text"].strip(), re.I)]
-    rows, used, seg_of, taken = [], set(), {}, set()
-    for c in callouts(data["lines"]):
+    rows, used, seg_of, taken, col_labels = [], set(), {}, set(), []
+    cs = [c for c in callouts(data["lines"]) if inside((c["box"][0] + c["box"][2]) / 2, (c["box"][1] + c["box"][3]) / 2)]
+    ties = tie_lines(cs, members)
+    for c_i, c in enumerate(cs):
         x0, y0, x1, y1 = c["box"]
         cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
-        if not inside(cx, cy):
-            continue
         dx, dy = abs(c["dir"][0]), abs(c["dir"][1])
         orient = "h" if dx >= 0.9 else "v" if dy >= 0.9 else None
         m = SHAPE.match(c["text"])
@@ -131,26 +168,22 @@ def ledger(set_dir, page, cfg):
                         studs, camber = studs or ts, camber or tc
         row["studs"] = next((g for g in studs.groups() if g), "") if studs else ""
         row["camber"] = next((g for g in camber.groups() if g), "") if camber else ""
+        if not orient and cfg.get("angled_column_labels"):
+            col_labels.append([page, row["size"], row["x_pt"], row["y_pt"]])
+            continue
         if not orient:
             row["flag"] = "angled callout: left to the readers"
             rows.append(row)
             continue
-        best = None
-        for i, s in enumerate(members):
-            if axis_of(s) != orient:
-                continue
-            lo, hi, d, along = ((min(s[1], s[3]), max(s[1], s[3]), abs(s[2] - cy), cx) if orient == "h" else
-                                (min(s[2], s[4]), max(s[2], s[4]), abs(s[1] - cx), cy))
-            if d <= NEAR and lo - 3 <= along <= hi + 3 and (best is None or d < best[0]):
-                best = (d, i)
+        best = ties[c_i]
         if best is None:
             row["flag"] = "no member line found near callout"
             rows.append(row)
             continue
-        used.add(best[1])
-        s = members[best[1]]
-        flags = [f"shares one member line with callout at {seg_of[best[1]]}"] if best[1] in seg_of else []
-        seg_of[best[1]] = f"{cx:.1f},{cy:.1f}"
+        used.add(best)
+        s = members[best]
+        flags = [f"shares one member line with callout at {seg_of[best]}"] if best in seg_of else []
+        seg_of[best] = f"{cx:.1f},{cy:.1f}"
         if s[5]:
             flags.append("dashed line (below / hidden / by others: check the legend)")
         a, b, fixed = ((min(s[1], s[3]), max(s[1], s[3]), s[2]) if orient == "h" else (min(s[2], s[4]), max(s[2], s[4]), s[1]))
@@ -172,8 +205,9 @@ def ledger(set_dir, page, cfg):
         row.update(drawn_ft=round((b - a) * k, 2), length_ft=round(abs(ends[1] - ends[0]) * k, 2),
                    ends=f"{ends[0]:.1f}..{ends[1]:.1f}", line_pt=round(fixed, 1), flag="; ".join(sorted(set(flags))))
         rows.append(row)
+    uws = widths(cfg.get("unlabeled_w", cfg["member_w"]))
     unlabeled = [s for i, s in enumerate(members) if i not in used and inside((s[1] + s[3]) / 2, (s[2] + s[4]) / 2)
-                 and (abs(s[1] - s[3]) + abs(s[2] - s[4])) * k > 3.0]
+                 and (abs(s[1] - s[3]) + abs(s[2] - s[4])) * k > 3.0 and any(abs(s[0] - w) <= W_TOL for w in uws)]
     out = os.path.join(set_dir, "data")
     with open(os.path.join(out, f"ledger_p{page:02d}.csv"), "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0].keys()) if rows else ["page"])
@@ -190,10 +224,13 @@ def ledger(set_dir, page, cfg):
         for t_i, t in enumerate(tags):
             if t_i not in taken and inside((t["box"][0] + t["box"][2]) / 2, (t["box"][1] + t["box"][3]) / 2):
                 w.writerow([page, t["text"].strip(), round((t["box"][0] + t["box"][2]) / 2, 1), round((t["box"][1] + t["box"][3]) / 2, 1)])
+    if col_labels:
+        with open(os.path.join(out, f"column_labels_p{page:02d}.csv"), "w", newline="") as f:
+            csv.writer(f).writerows([["page", "size", "x_pt", "y_pt"]] + col_labels)
     tied = sum(1 for r in rows if r["length_ft"] != "")
     print(f"p{page:02d} {cfg.get('level', '')} {cfg.get('area', '')}: {len(rows)} callouts, {tied} tied to a line "
           f"({100 * tied / max(1, len(rows)):.0f}%), {sum('end support' in r['flag'] for r in rows)} open ends, "
-          f"{sum(r['orient'] == 'angled' for r in rows)} angled, {len(unlabeled)} unlabeled lines")
+          f"{sum(r['orient'] == 'angled' for r in rows)} angled, {len(col_labels)} column labels, {len(unlabeled)} unlabeled lines")
     return rows
 
 

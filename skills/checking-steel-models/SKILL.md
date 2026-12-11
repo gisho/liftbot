@@ -35,6 +35,10 @@ Each check asks one question in a different way from how the model was built, an
 | Additive layer gate | Did adding a layer change the frame? | Frame outputs byte-identical with and without it |
 | Misc overlap | Does a misc piece lie on a frame member in plan (size and height ignored), or does a misc flag ask for a deduction? | Each height-near-zero or same-shape hit and each flag settled, or listed with its weight (`taking-off-misc-steel`) |
 | Reader checksum | Do piece counts per floor equal what the readers counted? | Equal on every floor |
+| Ownership drops | Does every member dropped as outside its view's region have a kept twin (same size, same line, same height, whatever the level label)? | 0 without a twin |
+| Near-duplicates across sheets | Are there same-size parallel members from different sheets 0.5 to 3 ft apart? | Each class explained (an expansion joint's double line is one) |
+| Counts across like floors | Do typical floors agree on pieces per size, braces and joists? | Differences named (a heavier frame on one floor is in the elevations) |
+| Joist count | Do joists per bay agree with the printed equal-spacing strings, and joists per sheet with the joist labels where each joist is labelled? | Equal, or the difference explained (openings; labels in a strip the next sheet owns) |
 | Self-check asserts | Does each geometry helper give known answers on small cases? | Module runs clean |
 
 ## Rules
@@ -68,6 +72,11 @@ Each check asks one question in a different way from how the model was built, an
 | A strip of members missing along a sheet edge | The ledger extent clipped it; stroke coverage and the callout sweep both catch it |
 | Ramp members unreached although drawn on their girders | Support search compared heights across a slope; compare level labels |
 | A member rests on a beam a few inches above or below instead of its own posts | Its printed T.O.S. is only in a reader note; the answer needs `tos` |
+| Column pieces vanish after tops were moved to a roof plane | Roof posts trimmed to the plane they stand on; trim full-height columns only |
+| Uncovered member-weight strokes along the building edge with no reader ruling | Wall outline the ledger tied a callout to; the reader moved the row to the beam |
+| The stroke check calls a sheet's member width a hatch width | The check included a light width shared with joists; check the heavy widths |
+| Joists on one area about double the count next to it | Each joist drawn as two overlapping strokes, counted per stroke |
+| More joists than joist labels on sheets either side of a match line | Joists drawn on both sheets counted on both |
 
 ## Closing honestly
 
