@@ -32,6 +32,7 @@ def left_handed(set_dir):
 
 def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connections=False):
     import build3d
+    import joists
     name = "model_members_display.json" if connections else "model_members.json"
     members = json.load(open(os.path.join(set_dir, "data", name)))
     mirror = left_handed(set_dir)                                 # page y down with X right: show it as seen from above
@@ -42,7 +43,11 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
     for m in members:
         size = draw_as(m["size"]) if m["size"] else None
         if not size or build3d.norm(size) not in shapes:
-            skipped.append(m["size"])
+            chords = joists.member_mesh(m)                           # a joist girder in the frame: on "joists", the app weighs "frame"
+            if chords:
+                records.append(({k: chords[k] for k in ("name", "collection", "kind", "verts", "faces")}, "joists"))
+            else:
+                skipped.append(m["size"])
             continue
         v, f = build3d.member_mesh(dict(m, size=size), shapes)
         records.append(({"name": m["name"], "collection": m["collection"], "kind": "mesh",

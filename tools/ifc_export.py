@@ -20,6 +20,8 @@ become IfcRailing (rails) or IfcBuildingElementProxy (USERDEFINED, ObjectType th
 Mirrored, misc member ends are swapped so an L or C sits where the viewer draws its mirrored mesh.
 Joists (tools/joists.py, when data/joist_meshes.json exists): one IfcBeam JOIST per placed joist or joist girder, its two
 chords as an IfcPolygonalFaceSet, in its level's storey; the Pset gives designation, kind, depth, drawn length, seat.
+A frame member whose size is a joist or joist girder designation (no rolled section) keeps its member entity and takes
+the same two chords as its body (joists.member_mesh), PredefinedType JOIST.
 Storeys: one per model level at its lowest frame member end; members without a level go to a "Frame" storey; connection
 pieces go to their member's storey; misc members go to their level's storey when the frame has it, else to "Frame";
 misc mesh pieces carry no level and go to "Frame".
@@ -121,6 +123,7 @@ def export(set_dir, out=None, shapes=None):
     joist_meshes = J("joist_meshes.json") if has("joist_meshes.json") else []    # tools/joists.py: display meshes of the counted joists
     joist_rows = {f"joist {j['id']} {j['designation']}": j for j in (J("joists.json")["joists"] if joist_meshes else [])}
     members, meshes = members + misc, meshes + misc_meshes + joist_meshes
+    import joists
     import steel_viewer
     mirror = steel_viewer.left_handed(set_dir)
     if mirror:                                              # as the viewer: page y down with X right is seen from above
@@ -158,6 +161,11 @@ def export(set_dir, out=None, shapes=None):
     def shape(items, kind):
         return f.createIfcProductDefinitionShape(None, None, [f.createIfcShapeRepresentation(body, "Body", kind, items)])
 
+    def faceset(r, closed):
+        v = [r["verts"][i:i + 3] for i in range(0, len(r["verts"]), 3)]
+        return f.createIfcPolygonalFaceSet(f.createIfcCartesianPointList3D([tuple(round(c, 6) for c in p) for p in v]), closed,
+                                           [f.createIfcIndexedPolygonalFace([i + 1 for i in g]) for g in r["faces"]], None)
+
     contained, no_body, cache = defaultdict(list), Counter(), {}
     elev = {}
     for m in members:
@@ -172,6 +180,7 @@ def export(set_dir, out=None, shapes=None):
         size = build3d.norm(m["size"]) if m.get("size") else None
         sec, pl = shapes.get(size) if size else None, m.get("plate")
         rep, why = None, ("zero length" if L < 1e-6 else "unsized" if not size else "size not in the AISC table" if not (sec or pl) else None)
+        chords = joists.member_mesh(m) if why == "size not in the AISC table" and m["kind"] == "beam" and not m.get("misc") else None
         if not why:
             ax, uw, uh, L = build3d.frame(p0, p1, "beam" if pl else m["kind"], m.get("web"))   # misc plates: beam frame
             if math.hypot(*uw) < 1e-6:                      # build3d's frame has no width direction: its mesh is flat too
@@ -204,10 +213,12 @@ def export(set_dir, out=None, shapes=None):
                             blk = f.createIfcBlock(f.createIfcAxis2Placement3D(corner), (w1 - w0) * IN, (h1 - h0) * IN, c + 0.001)
                             items = [f.createIfcBooleanResult("DIFFERENCE", items[0], blk)]
             rep = shape(items, "CSG" if items[0].is_a("IfcBooleanResult") else "SweptSolid")
+        elif chords:                                        # a joist girder in the frame: two chords, as the counted joists
+            placement, why, rep = place(), None, shape([faceset(chords, False)], "Tessellation")
         else:
             placement = place(f.createIfcAxis2Placement3D(P(p0)))
             no_body[("misc " if m.get("misc") else "") + why + (f" {m['size']}" if m.get("size") else "")] += 1
-        cls, ptype = {"beam": ("IfcBeam", "BEAM"), "column": ("IfcColumn", "COLUMN"), "brace": ("IfcMember", "BRACE")}.get(
+        cls, ptype = {"beam": ("IfcBeam", "JOIST" if chords else "BEAM"), "column": ("IfcColumn", "COLUMN"), "brace": ("IfcMember", "BRACE")}.get(
             m["kind"], ("IfcMember", "USERDEFINED")) if not m.get("misc") else ("IfcMember", "USERDEFINED")
         src, ek = m.get("src") or {}, ("misc " if m.get("misc") else "member ") + m["name"]
         e = f.create_entity(cls, GlobalId=gid(ek), Name=m["name"], Description=m.get("size"),
@@ -217,6 +228,7 @@ def export(set_dir, out=None, shapes=None):
                      "sheet": src.get("sheet"), "source_id": src.get("id"), "callout": src.get("callout"),
                      "web": m.get("web"), "roll": m.get("roll"), "cope": json.dumps(m["cope"]) if m.get("cope") else None,
                      "length_ft": round(L / FT, 3), "flags": "; ".join(m.get("flags") or []), "no_body": why,
+                     "body": "two chords for display: counted, not weighed" if chords else None,
                      "category": m.get("category"), "part": m.get("part"), "supply": m.get("supply"), "design": m.get("design"),
                      "basis": m.get("basis"), "source": m.get("source"), "weight_lb": m.get("weight_lb"),
                      "plate": json.dumps(pl) if pl else None})
@@ -240,8 +252,7 @@ def export(set_dir, out=None, shapes=None):
         v = [r["verts"][i:i + 3] for i in range(0, len(r["verts"]), 3)]
         misc_r, joist = r.get("layer") == "misc", joist_rows.get(r["name"]) if r.get("layer") == "joists" else None
         # a misc mesh may be many boxes, a joist is two chords: not one closed shell
-        fs = f.createIfcPolygonalFaceSet(f.createIfcCartesianPointList3D([tuple(round(c, 6) for c in p) for p in v]), not (misc_r or joist),
-                                         [f.createIfcIndexedPolygonalFace([i + 1 for i in g]) for g in r["faces"]], None)
+        fs = faceset(r, not (misc_r or joist))
         kind = r["collection"].split("/", 1)[-1]
         common = dict(Name=r["name"], ObjectPlacement=place(), Representation=shape([fs], "Tessellation"))
         if joist:                                           # counted, not weighed: the supplier designs and prices it

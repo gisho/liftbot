@@ -78,6 +78,8 @@ Each check asks one question in a different way from how the model was built, an
 | The stroke check calls a sheet's member width a hatch width | The check included a light width shared with joists; check the heavy widths |
 | Joists on one area about double the count next to it | Each joist drawn as two overlapping strokes, counted per stroke |
 | More joists than joist labels on sheets either side of a match line | Joists drawn on both sheets counted on both |
+| A row of joist ends on no member a few feet either side of a sheet edge, the two pieces overlapping | One joist crossing the match line, drawn on both sheets and counted twice with two wrong lengths |
+| Joists in the viewer end in the open along whole grid lines, yet `off_support` is near zero | The supports are joist girders in the frame with no rolled section to draw; the viewer and IFC draw them as two chords from the model |
 | Most joist ends stop a few feet short of their girders, or run a few feet past them | The end pieces of the drawn line were not followed to the support, or the next bay's pieces were added; the drawn length is wrong by the same amount |
 | Girder ends sit several feet from their columns | The girder is drawn twice on one line and the shorter line was taken |
 

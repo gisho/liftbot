@@ -248,6 +248,22 @@ class MiscExportTests(unittest.TestCase):
             v = ifcopenshell.util.shape.get_vertices(shape.geometry)
             self.assertAlmostEqual(float(v[:, 2].max() - v[:, 2].min()), 24 * 0.0254, 3)
 
+    def test_a_frame_member_sized_as_a_joist_girder_takes_two_chords_as_its_body(self):
+        girder = dict(MEMBERS[0], name="G1", kind="beam", size="44G8N8.5K", p0=[0, 0, 20], p1=[0, 30, 20])
+        with tempfile.TemporaryDirectory() as sd:
+            os.makedirs(os.path.join(sd, "data"))
+            json.dump(MEMBERS[:2] + [girder], open(os.path.join(sd, "data", "model_members.json"), "w"))
+            f = ifcopenshell.open(ifc_export.export(sd, os.path.join(sd, "a.ifc"), SHAPES))
+            logger = ifcopenshell.validate.json_logger()
+            ifcopenshell.validate.validate(f, logger, express_rules=True)
+            self.assertEqual(logger.statements, [])
+            g = next(e for e in f.by_type("IfcBeam") if e.Name == "G1")
+            ps = ifcopenshell.util.element.get_pset(g, "SteelTakeoff")
+            self.assertEqual((g.PredefinedType, ps["size"], ps.get("no_body"), ps["body"]), ("JOIST", "44G8N8.5K", None, "two chords for display: counted, not weighed"))
+            shape = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), g)
+            v = ifcopenshell.util.shape.get_vertices(shape.geometry)
+            self.assertAlmostEqual(float(v[:, 2].max() - v[:, 2].min()), 44 * 0.0254, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

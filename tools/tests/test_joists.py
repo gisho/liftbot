@@ -135,6 +135,24 @@ class Placed(unittest.TestCase):
         self.assertEqual([(e["id"], e["end"]) for e in out["off_support"] if e["id"] == "J1-0000"], [("J1-0000", [18.0, 40.0, 20.0])])
 
 
+class TwoSheets(unittest.TestCase):
+    def test_a_joist_drawn_on_two_sheets_is_one_and_a_frame_girder_gets_chords(self):
+        row = lambda i, page, x0, x1, y=5.0: {"id": i, "kind": "joist", "level": "R", "page": page, "designation": "24K5", "depth_in": 24.0,
+                                              "p0": [x0, y, 80.0], "p1": [x1, y, 81.0], "drawn_ft": x1 - x0, "X_ft": 0, "Y_ft": y}
+        rows = [row("a", 1, 100.0, 118.0), row("b", 2, 112.0, 130.0),            # one joist across the match line: 6 ft on both sheets
+                row("c", 1, 100.0, 118.0, 10.0), row("d", 1, 112.0, 130.0, 10.0),      # the same on one sheet: not this rule
+                row("e", 1, 0.0, 30.5, 15.0), row("f", 2, 29.5, 60.0, 15.0)]           # two joists lapping at their support
+        gone = joists.one_joist(rows)
+        self.assertEqual([j["id"] for j in gone], ["b"])
+        self.assertEqual([j["id"] for j in rows], ["a+b", "c", "d", "e", "f"])
+        self.assertEqual((rows[0]["p0"], rows[0]["p1"], rows[0]["drawn_ft"], rows[0]["X_ft"]), ([100.0, 5.0, 80.0], [130.0, 5.0, 81.0], 30.0, 115.0))
+        beam = {"name": "G1", "kind": "beam", "level": "R", "p0": [0, 0, 80.0], "p1": [0, 40, 82.0]}
+        mesh = joists.member_mesh(dict(beam, size="44G8N8.5K"))
+        self.assertEqual((mesh["name"], mesh["layer"], len(mesh["faces"])), ("G1", "joists", 12))
+        self.assertAlmostEqual(min(mesh["verts"][2::3]), (80.0 - 44 / 12) * 0.3048, 3)                         # bottom chord at the depth
+        self.assertEqual([joists.member_mesh(dict(beam, size=s)) for s in ("W21X44", None, "HSS6X6X1/4")], [None, None, None])
+
+
 class Girders(unittest.TestCase):
     def test_one_per_label_only_when_configured(self):
         kw = dict(segments=[[0.84, 20, 100, 220, 100]], lines=[label("RG6", 100, 95), label("44G8N8.5K", 100, 215)])

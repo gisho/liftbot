@@ -11,7 +11,8 @@ Sources (config.json "joists"):
             far as the middle of the gap to the next joist on its line (the support they share); an end with no next
             joist runs on no further than the other end did.
   "readers": true (default) rows of the frozen ledgers that the region readers removed with a joist designation in their
-            reason (verify/pNN_*.json). Strokes of one joist (rows that overlap on one line) are one joist; a removed row
+            reason (verify/pNN_*.json). Strokes of one joist (rows that overlap on one line) are one joist, and so are the two
+            pieces of a joist drawn on two sheets across a match line (one_joist); a removed row
             that says "joist" with no designation, or a stroke under MIN_FT, is listed, not counted.
   "girders": {"label": "^(RG\\d+)", "w": [0.84]} joist girders, only when this key is set (a set whose joist girders are
             ledger rows already has them in the model): one per label (default: the standard designation, e.g.
@@ -57,6 +58,7 @@ import elevations  # noqa: E402
 LABEL = r"^(\d+CJ\d+[A-Z]?|J-?\d+[A-Z]?|\d+(?:KCS|K|DLH|LH)\d+[A-Z]?)\b"
 GIRDER = r"^(\d+G\d+N[\d.]+K?)\b"
 W_TOL, ON_PT, TICK, END_PT, MIN_FT, MAX_FT, TYP_PT = 0.05, 8.0, (2.0, 9.5), 30.0, 5.0, 120.0, 45.0
+LAP_FT = 2.0                                       # two joists on one line meet at a support: more overlap is one joist
 
 
 def spell(name):
@@ -326,7 +328,7 @@ def depths_of(j):
     two = re.match(r"(\d+)G/(\d+)G", str(j.get("type") or ""))
     if two:
         return tuple(sorted(map(float, two.groups())))
-    m = re.match(r"(\d+)(?:KCS|K|DLH|LH|CJ|G\d)", j["designation"])
+    m = re.match(r"(\d+)(?:KCS|K|DLH|LH|CJ|[VB]?G\d)", j["designation"])
     return (float(m.group(1)),) * 2 if m else None
 
 
@@ -396,6 +398,45 @@ def joist_mesh(j):
             "verts": [round(c, 4) for p in verts for c in p], "faces": faces}
 
 
+def one_joist(rows):
+    """A joist that crosses a match line is drawn on both sheets, each up to its own edge, and each sheet owns the middle of
+    its piece. Placed joists of one level on one line, read on different pages, whose lengths overlap by more than LAP_FT
+    become one row with the whole length (id a+b). Returns the rows merged away."""
+    by, gone = collections.defaultdict(list), []
+    for j in rows:
+        if j["kind"] == "joist" and "p0" in j and not isinstance(j["depth_in"], list):
+            by[(j["level"], abs(j["p1"][0] - j["p0"][0]) >= abs(j["p1"][1] - j["p0"][1]))].append(j)
+    for (_, along_x), group in by.items():
+        k = 0 if along_x else 1                                                    # the coordinate along the joist
+        group.sort(key=lambda j: j["p0"][1 - k])
+        for i, a in enumerate(group):
+            for b in group[i + 1:]:
+                if b["p0"][1 - k] - a["p0"][1 - k] > 0.5:
+                    break
+                lap = min(max(a["p0"][k], a["p1"][k]), max(b["p0"][k], b["p1"][k])) - max(min(a["p0"][k], a["p1"][k]), min(b["p0"][k], b["p1"][k]))
+                if a["page"] == b["page"] or lap <= LAP_FT or any(b is g for g in gone) or any(a is g for g in gone):
+                    continue
+                ends = sorted((a["p0"], a["p1"], b["p0"], b["p1"]), key=lambda e: e[k])
+                a["p0"], a["p1"], a["id"] = ends[0], ends[-1], a["id"] + "+" + b["id"]
+                a["drawn_ft"] = round(math.dist(a["p0"][:2], a["p1"][:2]), 2)
+                a["X_ft"], a["Y_ft"] = (round((a["p0"][c] + a["p1"][c]) / 2, 1) for c in (0, 1))
+                gone.append(b)
+    rows[:] = [j for j in rows if not any(j is g for g in gone)]
+    return gone
+
+
+def member_mesh(m):
+    """Display chords for a frame member whose size is a joist or joist girder designation (44G8N8.5K: no rolled section to
+    draw), named as the member; None for any other size. The estimate counts it with the frame, not with the joists."""
+    size = re.sub(r"\s+", "", (m.get("size") or "").upper())
+    d = depths_of({"designation": size})
+    if not d or math.dist(m["p0"][:2], m["p1"][:2]) < 0.1:
+        return None
+    row = {"id": m["name"], "designation": size, "kind": "joist girder" if re.match(r"\d+[VB]?G", size) else "joist", "level": m.get("level"),
+           "p0": m["p0"], "p1": m["p1"], "depth_in": d[0]}
+    return dict(joist_mesh(row), name=m["name"])
+
+
 def off_support(rows, members, reach=2.0):
     """Placed joists and girders with an end that no model member or joist girder holds: within reach ft in plan, its top
     between the joist's bottom - 1 ft and its top + 1 ft (a column: any part of it in that band). A bearing wall is not in
@@ -442,6 +483,7 @@ def main(sd, out_path=None):
                 if (sched.get(spell(j["designation"])) or {}).get(key) is not None:
                     j[key] = sched[spell(j["designation"])][key]
     not_drawn = place(S, rows)
+    twice = one_joist(rows)
     meshes = [joist_mesh(j) for j in rows if "p0" in j]
     if not out_path:
         json.dump(meshes, open(os.path.join(sd, "data", "joist_meshes.json"), "w"), separators=(",", ":"))
@@ -449,7 +491,7 @@ def main(sd, out_path=None):
     loose = off_support(rows, json.load(open(model))) if os.path.exists(model) else None
     kinds = collections.Counter(j["kind"] for j in rows)
     basis = (f"tools/joists.py: {len(lines)} drawn joist lines (config joists.lines), {len(read)} rows the region readers removed as joists, "
-             f"{kinds['joist girder']} joist girders by label; drawn length (bearing seats not added); the split by designation is approximate where "
+             f"{kinds['joist girder']} joist girders by label; {len(twice)} drawn on two sheets counted once; drawn length (bearing seats not added); the split by designation is approximate where "
              "a label is typical for a zone")
     json.dump({"basis": basis, "joists": rows, "not_counted": skipped, "not_drawn": not_drawn, **({} if loose is None else {"off_support": loose})},
               open(out_path or os.path.join(sd, "data", "joists.json"), "w"))
@@ -462,7 +504,7 @@ def main(sd, out_path=None):
     print(f"{len(rows)} rows ({dict(kinds)}), {sum(j['drawn_ft'] for j in rows):.0f} LF; from lines {len(lines)}, from readers {len(read)}; "
           f"flagged {sum('flag' in j for j in rows)}; removed rows naming a joist that were not counted: {len(skipped)} "
           f"{dict(collections.Counter(s['why'].split(':')[0] for s in skipped))}")
-    print(f"placed {len(meshes)} of {len(rows)}; not drawn {len(not_drawn)} {dict(collections.Counter(n['why'] for n in not_drawn))}; ends on no model "
+    print(f"placed {len(meshes)} of {len(rows)}; drawn on two sheets and counted once: {len(twice)}; not drawn {len(not_drawn)} {dict(collections.Counter(n['why'] for n in not_drawn))}; ends on no model "
           f"member: {'no model yet' if loose is None else dict(collections.Counter(str(e['level']) for e in loose))}")
     return rows, skipped
 
