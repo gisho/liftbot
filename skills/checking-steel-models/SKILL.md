@@ -26,6 +26,7 @@ Each check asks one question in a different way from how the model was built, an
 | Workbook totals | Does the recalculated workbook show 0 formula errors, and does every Summary row equal totals computed straight from the model? | 0 errors, 0 mismatches, and 0 sized members without a weight (counted with a parser other than the estimate's) |
 | One connection per end | Does every supported beam end have exactly one connection, or a recorded reason (non-scheduled shape, guard rail, unsized)? | 0 ends with two; reasons listed |
 | Brace ends in gussets | Is every frame brace end in exactly one gusset joint? | 0 loose, 0 twice |
+| Brace trims | Is any brace drawn cut back to the display trim limit, and is any gusset several times the typical weight? | 0 at the limit (`tools/conn_check.py`); the heaviest gussets explained |
 | Connection pass gate | Did placing connections change the member or support files? | Byte-identical |
 | Tag assignment | Do sampled ends carry the tag printed beside them? (`tools/tag_check.py` renders a dozen) | Each mismatch named; force-driven counts called unchecked until done |
 | Piece overlaps | Do plates of different parents overlap (two plates at one brace node, a stiffener where a beam frames in)? | Counted by kind pair (`tools/conn_check.py`); each remaining class explained |
@@ -79,6 +80,7 @@ Each check asks one question in a different way from how the model was built, an
 | Joists on one area about double the count next to it | Each joist drawn as two overlapping strokes, counted per stroke |
 | More joists than joist labels on sheets either side of a match line | Joists drawn on both sheets counted on both |
 | A row of joist ends on no member a few feet either side of a sheet edge, the two pieces overlapping | One joist crossing the match line, drawn on both sheets and counted twice with two wrong lengths |
+| A brace in the viewer stops near mid-length although its ends are on members in the model file | The viewer draws the trimmed copy: the gusset rule found nothing for the brace to clear (a column joint above the base taken as a base), so the trim ran to its limit; the gusset there is oversized too |
 | Joists in the viewer end in the open along whole grid lines, yet `off_support` is near zero | The supports are joist girders in the frame with no rolled section to draw; the viewer and IFC draw them as two chords from the model |
 | Most joist ends stop a few feet short of their girders, or run a few feet past them | The end pieces of the drawn line were not followed to the support, or the next bay's pieces were added; the drawn length is wrong by the same amount |
 | Girder ends sit several feet from their columns | The girder is drawn twice on one line and the shorter line was taken |

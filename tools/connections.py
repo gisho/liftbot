@@ -32,6 +32,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import gusset_geom as gg  # noqa: E402
 
 FT, IN = 0.3048, 0.0254
+BASE_FT = 4.0                                      # a brace work point this far above its column's bottom is not at the base
 SHAPES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "manuals", "Connection_Database-AISC", "Shapes.csv")
 sub = lambda a, b: [a[i] - b[i] for i in range(3)]
 add = lambda a, b: [a[i] + b[i] for i in range(3)]
@@ -207,14 +208,18 @@ class Builder:
                 ux, uz = abs(dot(d, e)), d[2]
                 bs = self.sec(m["size"])
                 half_w = (bs["bf"] if bs else 8.0) / 2 / 12
+                flange = True                                        # the plate has a flange or base plate to weld to
                 if beam:
                     bd = self.sec(beam["size"])
                     bx, by_ = beam["p1"][0] - beam["p0"][0], beam["p1"][1] - beam["p0"][1]
                     tt = max(0.0, min(1.0, ((wp[0] - beam["p0"][0]) * bx + (wp[1] - beam["p0"][1]) * by_) / (bx * bx + by_ * by_ or 1e-9)))
                     tos = beam["p0"][2] + (beam["p1"][2] - beam["p0"][2]) * tt     # T/steel at the work point (sloped beams)
                     z_fl = (tos - wp[2]) if uz > 0 else (tos - (bd["d"] if bd else 24) / 12 - wp[2])
-                elif col:
+                elif col and wp[2] - min(col["p0"][2], col["p1"][2]) <= BASE_FT:
                     z_fl = col["p0"][2] - wp[2]                      # base: top of the base plate
+                elif col:                                            # on a column above its base, no beam there: the column face only
+                    z_fl, flange = 0.0, False
+                    flags = flags + ["no beam at the work point: plate on the column face, its other edge level with the work point"]
                 else:
                     z_fl, flags = 0.0, flags + ["no beam or base found: flange line at the work point"]
                 x_face = None
@@ -224,7 +229,7 @@ class Builder:
                 poly, s_end, _ = gg.gusset(ux, uz, half_w, z_fl, x_face, j["lap_in"] / 12, 2 * half_w + 2 * j["edge_in"] / 12)
                 vert = 1 if uz >= 0 else -1                           # plate above or below the beam flange
                 pts += [(sgn * x, z, vert) for x, z in poly]
-                meta[(sgn if col else 0, vert)] = (z_fl, sgn * x_face if x_face is not None else None)   # plate points lie on side sgn
+                meta[(sgn if col else 0, vert)] = (z_fl if flange else None, sgn * x_face if x_face is not None else None)   # plate points lie on side sgn
                 if j.get("brace_weld_in"):                           # HSS slotted over the gusset: four fillets along the lap
                     self.weld(f"weld brace {m['name']} {b['end']}", "brace to gusset", j["brace_weld_in"], 4 * j["lap_in"],
                               j.get("weld_basis", ""))

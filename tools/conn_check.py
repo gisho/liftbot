@@ -1,11 +1,12 @@
 """Checks on placed connection pieces (data/conn_meshes.json, data/connections.json from tools/connections.py):
 containment (each tab bolt inside its tab, each splice bolt inside a flange plate, each anchor rod under its base plate,
-no weld longer than the plate edge it runs on) and overlaps between plates of different parents, counted by kind pair
+no weld longer than the plate edge it runs on, no brace cut back to the display trim limit) and overlaps between plates of different parents, counted by kind pair
 (bounding boxes, ignoring touches under 0.1 in; bolts and welds touch plates by design and are left out).
 usage: python3 tools/conn_check.py <set_dir>
 """
 import collections
 import json
+import math
 import os
 import sys
 
@@ -62,6 +63,14 @@ def main(sd):
                 diag = max(((a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2) ** 0.5 for a in vs for b in vs) * 12
                 long_welds += w["length_in"] > diag + 0.01
     out["welds longer than their plate edge"] = long_welds
+    # connections.trimmed stops a trim at 0.45 of the member and gusset_geom.brace_end gives up at 15 ft: a brace end at
+    # either limit means the gusset rule found nothing to clear
+    work = {m["name"]: m for m in json.load(open(os.path.join(sd, "data", "model_members.json"))) if m["kind"] == "brace"}
+    cut = [f"{m['name']} {e}" for m in json.load(open(os.path.join(sd, "data", "model_members_display.json"))) if m["name"] in work
+           for e, k_ in (("a", "p0"), ("b", "p1"))
+           if math.dist(m[k_], work[m["name"]][k_]) >= min(14.9, 0.44 * math.dist(work[m["name"]]["p0"], work[m["name"]]["p1"])) > 0]
+    out["brace ends cut back to the trim limit"] = len(cut)
+    out["cut brace examples"] = cut[:10]
     kind = {r["name"]: r["collection"].split("/", 1)[1] for r in meshes if r["collection"].startswith("Connections/")
             and r["collection"] not in ("Connections/bolts", "Connections/anchor rods")}
     owner = {p["name"]: p["member"] for p in conn["plates"]}
@@ -89,7 +98,7 @@ def main(sd):
     out["overlap examples"] = {f"{a} / {b}": list(examples[(a, b)]) for (a, b) in pairs}
     json.dump(out, open(os.path.join(sd, "check", "conn_check.json"), "w"), indent=1)
     for k, v in out.items():
-        if k != "overlap examples":
+        if not k.endswith("examples"):
             print(f"  {k}: {v}")
 
 
