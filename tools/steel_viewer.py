@@ -1,8 +1,8 @@
 """Steel model -> viewer JSON, shared by every drawing set (true sections from tools/build3d.py).
 
 Members go on the "frame" layer, connection plates (data/conn_meshes.json from tools/connections.py) on "connections",
-misc steel (data/misc_meshes.json from tools/misc_steel.py, when present) on "misc", so the viewer can switch them
-separately. With connections the members come from data/model_members_display.json (trimmed to the support faces);
+misc steel (data/misc_meshes.json from tools/misc_steel.py, when present) on "misc", joists (data/joist_meshes.json from
+tools/joists.py, when present) on "joists", so the viewer can switch them separately. With connections the members come from data/model_members_display.json (trimmed to the support faces);
 without, from model_members.json (work point to work point). Display only: the set passes draw_as(size) -> an AISC
 designation for the section shape (metric sets, sizes missing from the table).
 """
@@ -13,7 +13,7 @@ import sys
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 VIEWER = os.path.join(TOOLS, "..", "experiments", "18_Steel_Takeoff", "_ss", "viewer3d")
 
-LAYERS = ["frame", "cladding ext", "cladding int", "stairs", "roof", "floors", "foundations", "connections", "welds", "other", "misc"]
+LAYERS = ["frame", "cladding ext", "cladding int", "stairs", "roof", "floors", "foundations", "connections", "welds", "other", "misc", "joists"]
 
 
 def left_handed(set_dir):
@@ -48,7 +48,8 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
         records.append(({"name": m["name"], "collection": m["collection"], "kind": "mesh",
                          "verts": [c for p in v for c in p], "faces": f}, "frame"))
     misc = os.path.join(set_dir, "data", "misc_meshes.json")      # tools/misc_steel.py, layer misc
-    for path in ([os.path.join(set_dir, "data", "conn_meshes.json")] if connections else []) + ([misc] if os.path.exists(misc) else []):
+    joists = os.path.join(set_dir, "data", "joist_meshes.json")   # tools/joists.py, layer joists
+    for path in ([os.path.join(set_dir, "data", "conn_meshes.json")] if connections else []) + [p for p in (misc, joists) if os.path.exists(p)]:
         for r in json.load(open(path)):
             layer = r.pop("layer", "connections")                    # plates and bolts: connections; weld beads: welds
             if mirror:
@@ -75,6 +76,7 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
         key=lambda v: v["v"])
     json.dump(index, open(idx, "w"), indent=1)
     from collections import Counter
-    print(f"{len(records)} elements ({sum(1 for _, l in records if l == 'connections')} connection plates) -> {path} "
+    print(f"{len(records)} elements ({sum(1 for _, l in records if l == 'connections')} connection plates, "
+          f"{sum(1 for _, l in records if l == 'joists')} joists) -> {path} "
           f"({os.path.getsize(path) // 1024} KB); not drawn {len(skipped)}: {Counter(skipped).most_common(5)}")
     return path

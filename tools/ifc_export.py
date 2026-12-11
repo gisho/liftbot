@@ -18,6 +18,8 @@ rows ("plate" {t_in, w_in}) are a t x w rectangle centred on the line (t across,
 supply, design, basis, source, weight_lb. Misc meshes that are not members (rail runs, treads, landings, grating boxes)
 become IfcRailing (rails) or IfcBuildingElementProxy (USERDEFINED, ObjectType the category) as IfcPolygonalFaceSet.
 Mirrored, misc member ends are swapped so an L or C sits where the viewer draws its mirrored mesh.
+Joists (tools/joists.py, when data/joist_meshes.json exists): one IfcBeam JOIST per placed joist or joist girder, its two
+chords as an IfcPolygonalFaceSet, in its level's storey; the Pset gives designation, kind, depth, drawn length, seat.
 Storeys: one per model level at its lowest frame member end; members without a level go to a "Frame" storey; connection
 pieces go to their member's storey; misc members go to their level's storey when the frame has it, else to "Frame";
 misc mesh pieces carry no level and go to "Frame".
@@ -116,7 +118,9 @@ def export(set_dir, out=None, shapes=None):
             for m in (J("misc_members.json") if has("misc_members.json") else [])]
     names = {m["name"] for m in misc}
     misc_meshes = [r for r in J("misc_meshes.json") if r["name"] not in names] if has("misc_meshes.json") else []
-    members, meshes = members + misc, meshes + misc_meshes
+    joist_meshes = J("joist_meshes.json") if has("joist_meshes.json") else []    # tools/joists.py: display meshes of the counted joists
+    joist_rows = {f"joist {j['id']} {j['designation']}": j for j in (J("joists.json")["joists"] if joist_meshes else [])}
+    members, meshes = members + misc, meshes + misc_meshes + joist_meshes
     import steel_viewer
     mirror = steel_viewer.left_handed(set_dir)
     if mirror:                                              # as the viewer: page y down with X right is seen from above
@@ -234,12 +238,20 @@ def export(set_dir, out=None, shapes=None):
         if r.get("layer") == "welds":
             continue
         v = [r["verts"][i:i + 3] for i in range(0, len(r["verts"]), 3)]
-        misc_r = r.get("layer") == "misc"                   # a misc mesh may be many boxes: not one closed shell
-        fs = f.createIfcPolygonalFaceSet(f.createIfcCartesianPointList3D([tuple(round(c, 6) for c in p) for p in v]), not misc_r,
+        misc_r, joist = r.get("layer") == "misc", joist_rows.get(r["name"]) if r.get("layer") == "joists" else None
+        # a misc mesh may be many boxes, a joist is two chords: not one closed shell
+        fs = f.createIfcPolygonalFaceSet(f.createIfcCartesianPointList3D([tuple(round(c, 6) for c in p) for p in v]), not (misc_r or joist),
                                          [f.createIfcIndexedPolygonalFace([i + 1 for i in g]) for g in r["faces"]], None)
         kind = r["collection"].split("/", 1)[-1]
         common = dict(Name=r["name"], ObjectPlacement=place(), Representation=shape([fs], "Tessellation"))
-        if misc_r:
+        if joist:                                           # counted, not weighed: the supplier designs and prices it
+            e = f.create_entity("IfcBeam", GlobalId=gid("joist " + joist["id"]), Description=joist["designation"], PredefinedType="JOIST", **common)
+            d = joist["depth_in"]
+            props, mem = {"designation": joist["designation"], "kind": joist["kind"], "level": joist["level"], "length_ft": joist["drawn_ft"],
+                          "depth_in": d if not isinstance(d, list) else f"{d[0]:g} to {d[1]:g}", "seat": joist.get("seat"),
+                          "sheet_page": joist["page"], "source": joist["source"], "flags": joist.get("flag"),
+                          "body": "two chords for display: counted, not weighed"}, None
+        elif misc_r:
             e = f.create_entity("IfcRailing" if kind == "rail" else "IfcBuildingElementProxy", GlobalId=gid("misc " + r["name"]),
                                 ObjectType=kind, PredefinedType="USERDEFINED", **common)
             props, mem = {"category": kind}, None
@@ -256,7 +268,7 @@ def export(set_dir, out=None, shapes=None):
             props = dict({"kind": kind, "member": mem, "end": p.get("end"), "t_in": p.get("t_in"), "weight_lb": p.get("weight_lb"),
                           "flags": "; ".join(p.get("flags") or [])}, **(p.get("dims") or {}))
         pset(e.is_a() + " " + r["name"], e, props)
-        contained[level_of.get(mem, "Frame")].append(e)
+        contained[joist["level"] if joist and joist["level"] in elev else level_of.get(mem, "Frame")].append(e)
 
     site = f.create_entity("IfcSite", GlobalId=gid("site"), Name="Site", ObjectPlacement=place(), CompositionType="ELEMENT")
     building = f.create_entity("IfcBuilding", GlobalId=gid("building"), Name=seed, ObjectPlacement=place(), CompositionType="ELEMENT")
@@ -283,7 +295,7 @@ def export(set_dir, out=None, shapes=None):
     assert not dup, f"duplicate names give duplicate GlobalIds: {[f.by_guid(g).Name for g in dup[:5]]}"
     os.makedirs(os.path.dirname(os.path.abspath(out)), exist_ok=True)
     f.write(out)
-    kinds = Counter(e.is_a() + (" " + e.PredefinedType if e.is_a() in ("IfcMember", "IfcMechanicalFastener") else "")
+    kinds = Counter(e.is_a() + (" " + e.PredefinedType if e.is_a() in ("IfcBeam", "IfcMember", "IfcMechanicalFastener") else "")
                     for e in f.by_type("IfcElement"))
     print(f"{out}: {os.path.getsize(out) // 1024} KB in {time.time() - t0:.1f} s; {dict(kinds)}; "
           f"storeys {len(storeys)}; welds counted {len(welds)}; mirrored Y: {mirror}"

@@ -228,6 +228,26 @@ class MiscExportTests(unittest.TestCase):
                     np.testing.assert_allclose(bbox(sh.geometry.verts), bbox(np.asarray(r["verts"]).reshape(-1, 3) * [1, flip, 1]),
                                                atol=1e-4, err_msg=f"{r['name']} flip {flip}")
 
+    def test_joists_are_beams_of_type_joist_in_their_storey(self):
+        import joists
+        row = {"id": "J1-0000", "designation": "24K5", "kind": "joist", "level": "L1", "drawn_ft": 20.0, "page": 1, "source": "lines",
+               "p0": [0, 5, 10], "p1": [20, 5, 10], "depth_in": 24.0}
+        with tempfile.TemporaryDirectory() as sd:
+            os.makedirs(os.path.join(sd, "data"))
+            for n, d in {"model_members.json": MEMBERS[:2], "joists.json": {"joists": [row]}, "joist_meshes.json": [joists.joist_mesh(row)]}.items():
+                json.dump(d, open(os.path.join(sd, "data", n), "w"))
+            f = ifcopenshell.open(ifc_export.export(sd, os.path.join(sd, "a.ifc"), SHAPES))
+            logger = ifcopenshell.validate.json_logger()
+            ifcopenshell.validate.validate(f, logger, express_rules=True)
+            self.assertEqual(logger.statements, [])
+            j = next(e for e in f.by_type("IfcBeam") if e.PredefinedType == "JOIST")
+            ps = ifcopenshell.util.element.get_pset(j, "SteelTakeoff")
+            self.assertEqual((j.Name, j.Description, ps["designation"], ps["depth_in"], ps["length_ft"], ifcopenshell.util.element.get_container(j).Name),
+                             ("joist J1-0000 24K5", "24K5", "24K5", 24.0, 20.0, "L1"))
+            shape = ifcopenshell.geom.create_shape(ifcopenshell.geom.settings(), j)                      # keep the shape: its geometry dies with it
+            v = ifcopenshell.util.shape.get_vertices(shape.geometry)
+            self.assertAlmostEqual(float(v[:, 2].max() - v[:, 2].min()), 24 * 0.0254, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

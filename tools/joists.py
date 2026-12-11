@@ -7,7 +7,9 @@ Sources (config.json "joists"):
             "axis": "h" | "v" (optional), "min_pt": 30 (set it above the sheet's grid-line dash: a dash that crosses two
             ticks reads as a short joist), "max_ft": 120 (a longer line is a wall, joint or zone line, listed, not
             counted), "skip_ledger": true (a line a frozen ledger row sits on is a beam)}]
-            drawn joist lines, one piece per bay; the short end pieces that touch a piece are part of it.
+            drawn joist lines, one piece per bay; a ticked line runs on through the short end pieces that touch it, as
+            far as the middle of the gap to the next joist on its line (the support they share); an end with no next
+            joist runs on no further than the other end did.
   "readers": true (default) rows of the frozen ledgers that the region readers removed with a joist designation in their
             reason (verify/pNN_*.json). Strokes of one joist (rows that overlap on one line) are one joist; a removed row
             that says "joist" with no designation, or a stroke under MIN_FT, is listed, not counted.
@@ -23,16 +25,34 @@ its reader gave.
 Ownership and level: the view of skel/grids.json that holds the midpoint and owns it (owned_region_ft); the level
 skel/levels.json sheet_levels gives that view. skel/joists.json (the skeleton workflow's joist schedule reader, optional)
 adds depth_in, lb_ft and seat to a row whose designation it lists.
+Placement (display only, for the viewer and the IFC): each joist gets p0, p1 [X, Y, Z] at its top: ends from its drawn
+length about its midpoint (a girder: the line its label sits on), Z from the planes of its level at each end
+(skel/levels.json, as tools/elevations.py) or the level's T/steel; an end between the planes of a level (a hip bay)
+takes the lower of the nearest planes there. config "joists" "plane_levels": {"LOW ROOF": ["L2"]} names levels whose
+planes claim a joist read on the listed levels' views when its midpoint lies inside one of them (a low roof drawn on a
+floor sheet); a joist of such a level outside every plane is not drawn. Depth: skel/joists.json, else the leading number of
+a standard designation; none: not drawn. A girder the schedule gives two depths (type 33G/46G) has a level bottom chord,
+the shallow end at the lower bearing. data/joist_meshes.json holds one mesh per placed joist (two chords at that depth,
+layer "joists"): tools/steel_viewer.py and tools/ifc_export.py read it. When data/model_members.json exists (run again
+after tools/assemble.py), "off_support" lists the ends no model member or joist girder holds: a bearing wall, or a line
+that is not a joist.
 Writes data/joists.json {"basis", "joists": [{id, designation, kind, drawn_ft, page, level, X_ft, Y_ft, axis, source,
-flag}], "not_counted": [{id, page, why}]}. usage: python3 tools/joists.py <set_dir> [out.json]
+flag, p0, p1, depth_in (a number, or [at p0, at p1])}], "not_counted": [{id, page, why}], "not_drawn": [{id, why}],
+"off_support": [{id, level, end}]} and data/joist_meshes.json.
+usage: python3 tools/joists.py <set_dir> [out.json]
 """
 import collections
 import csv
 import glob
 import json
+import math
 import os
 import re
 import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import connections as C  # noqa: E402
+import elevations  # noqa: E402
 
 LABEL = r"^(\d+CJ\d+[A-Z]?|J-?\d+[A-Z]?|\d+(?:KCS|K|DLH|LH)\d+[A-Z]?)\b"
 GIRDER = r"^(\d+G\d+N[\d.]+K?)\b"
@@ -101,6 +121,19 @@ class Set:
         return [(r["orient"], float(r["line_pt"])) for r in csv.DictReader(open(path)) if r["line_pt"]] if os.path.exists(path) else []
 
 
+def reach(pieces, at, limit, up):
+    """The far end of the chain of short pieces that runs on from `at` (sheet pt), not past limit."""
+    grew = True
+    while grew:
+        grew = False
+        for a, b in pieces:
+            if up and at + 0.3 < b <= limit and a <= at + 0.6:
+                at, grew = b, True
+            elif not up and limit <= a < at - 0.3 and b >= at - 0.6:
+                at, grew = a, True
+    return at
+
+
 def drawn_lines(data, spec):
     """Joist pieces of one line spec on a page: (axis, fixed coordinate, lo, hi) in sheet pt."""
     ws, out = spec["w"], []
@@ -110,8 +143,9 @@ def drawn_lines(data, spec):
         lines, short, ticks = collections.defaultdict(list), collections.defaultdict(list), collections.defaultdict(list)
         for s in segs:
             along, across = abs(s[a1] - s[a0]), abs(s[f0 + 2] - s[f0])
-            if across < 0.3 and along >= 2:
-                (lines if along >= spec.get("min_pt", END_PT) else short)[round(s[f0] * 2) / 2].append((min(s[a0], s[a1]), max(s[a0], s[a1])))
+            if across < 0.3 and along >= 1:
+                if along >= spec.get("min_pt", END_PT) or along < END_PT:           # between the two: a dash of another line, not an end piece
+                    (lines if along >= spec.get("min_pt", END_PT) else short)[round(s[f0] * 2) / 2].append((min(s[a0], s[a1]), max(s[a0], s[a1])))
             elif along < 0.3 and TICK[0] <= across <= TICK[1]:
                 ticks[round(s[a0])].append((min(s[f0], s[f0 + 2]), max(s[f0], s[f0 + 2])))
         for f, runs in lines.items():
@@ -121,14 +155,30 @@ def drawn_lines(data, spec):
                     continue
                 if any(min(hi, b) - max(lo, a) > 0.5 * (hi - lo) for a, b in taken):
                     continue
-                if spec.get("ticks"):
-                    for a, b in short.get(f, []):                                  # the short end pieces that touch the main piece
-                        if abs(b - lo) < 0.6:
-                            lo = a
-                        elif abs(a - hi) < 0.6:
-                            hi = b
                 taken.append((lo, hi))
-            out += [(axis, f, lo, hi) for lo, hi in taken]
+            taken.sort()
+            cap, sh, full = min(spec.get("min_pt", END_PT), END_PT), short.get(f, []), []
+            for i, (lo, hi) in enumerate(taken if spec.get("ticks") else []):
+                # The short end pieces carry the line on to its support: a chain of them from each end, not past the middle
+                # of the gap to the next joist on this line (the support they share). An end with no next joist is drawn
+                # like the other end, so it runs on no further than that one did (a clipped stub of the next bay at a
+                # match line is not an end piece).
+                below, above = taken[i - 1][1] if i else None, taken[i + 1][0] if i + 1 < len(taken) else None
+                lo2 = reach(sh, lo, max(lo - cap, (below + lo) / 2 - 0.3), False) if below is not None else None
+                hi2 = reach(sh, hi, min(hi + cap, (hi + above) / 2 + 0.3), True) if above is not None else None
+                if lo2 is None:
+                    lo2 = reach(sh, lo, lo - (cap if hi2 is None else hi2 - hi + 0.3), False)
+                if hi2 is None:
+                    hi2 = reach(sh, hi, hi + (cap if below is None else lo - lo2 + 0.3), True)
+                if below is None and above is None:                                # both ends free: neither runs on further than the other
+                    e = min(lo - lo2, hi2 - hi) + 0.3
+                    lo2, hi2 = reach(sh, lo, lo - e, False), reach(sh, hi, hi + e, True)
+                full.append((lo2, hi2))
+            kept = []
+            for lo, hi in sorted(full if spec.get("ticks") else taken, key=lambda r: r[0] - r[1]):    # a piece inside a longer joist's end is not another joist
+                if not any(min(hi, b) - max(lo, a) > 0.5 * (hi - lo) for a, b in kept):
+                    kept.append((lo, hi))
+            out += [(axis, f, lo, hi) for lo, hi in kept]
     return out
 
 
@@ -150,13 +200,12 @@ def designation(labels, axis, f, lo, hi):
 
 
 def from_lines(S):
-    out, skipped = [], []
+    out, skipped, count = [], [], collections.Counter()
     for spec in S.jc.get("lines") or []:
         for p in spec["pages"]:
             data, k = S.page(p), S.conf["plans"][str(p)]["ft_per_pt"]
             labels = S.labels(p, data)[0]
             ledger = S.ledger_lines(p) if spec.get("skip_ledger") else []
-            n = 0
             for axis, f, lo, hi in drawn_lines(data, spec):
                 mid = (lo + hi) / 2
                 x, y = (mid, f) if axis == "h" else (f, mid)
@@ -171,10 +220,10 @@ def from_lines(S):
                     continue
                 mine = [L for L in labels if S.view_at(p, L[1], L[2]) is v and owns(v, *S.ft(v, L[1], L[2]), pad=3.0)]
                 name, flag = designation(mine, axis, f, lo, hi)
-                out.append({"id": f"J{p}-{n:04d}", "designation": name, "kind": "joist", "drawn_ft": round((hi - lo) * k, 2), "page": p,
+                out.append({"id": f"J{p}-{count[p]:04d}", "designation": name, "kind": "joist", "drawn_ft": round((hi - lo) * k, 2), "page": p,
                             "level": S.level(p, v), "X_ft": round(X, 1), "Y_ft": round(Y, 1), "axis": axis, "source": "lines",
                             "_line": (axis, f, lo, hi), **({"flag": flag} if flag else {})})
-                n += 1
+                count[p] += 1                                                      # one run of ids per page: a page may be in two specs
     return out, skipped
 
 
@@ -259,12 +308,122 @@ def girders(S):
                     continue
                 lo, hi = (min(s[1], s[3]), max(s[1], s[3])) if hz else (min(s[2], s[4]), max(s[2], s[4]))
                 d, along = (abs(s[2] - ly), lx) if hz else (abs(s[1] - lx), ly)
-                if d <= 14 and lo - 3 <= along <= hi + 3 and hi - lo > 30 and (best is None or d < best[0]):
-                    best = (d, hi - lo)
+                # the nearest line; of two drawn on one line (a girder drawn again inside its end pieces) the longer
+                if d <= 14 and lo - 3 <= along <= hi + 3 and hi - lo > 30 and (best is None or (round(d), lo - hi) < (round(best[0]), -best[1])):
+                    best = (d, hi - lo, S.ft(v, *((lo, s[2]) if hz else (s[1], lo))), S.ft(v, *((hi, s[2]) if hz else (s[1], hi))))
             out.append({"id": f"JG{p}-{n:03d}", "designation": name, "kind": "joist girder", "drawn_ft": round(best[1] * plan["ft_per_pt"], 2) if best else 0.0,
                         "page": p, "level": S.level(p, v), "X_ft": round(X, 1), "Y_ft": round(Y, 1), "source": "label",
-                        **({} if best else {"flag": "no drawn line found at the label: counted, length not given"})})
+                        **({"_ends": best[2:]} if best else {"flag": "no drawn line found at the label: counted, length not given"})})
             n += 1
+    return out
+
+
+def depths_of(j):
+    """(depth at one end, at the other) in inches: the schedule's, else the leading number of a standard designation. A
+    girder the schedule gives two depths (33G/46G: level bottom chord, sloping top chord) returns (shallow, deep)."""
+    if isinstance(j.get("depth_in"), (int, float)):
+        return j["depth_in"], j["depth_in"]
+    two = re.match(r"(\d+)G/(\d+)G", str(j.get("type") or ""))
+    if two:
+        return tuple(sorted(map(float, two.groups())))
+    m = re.match(r"(\d+)(?:KCS|K|DLH|LH|CJ|G\d)", j["designation"])
+    return (float(m.group(1)),) * 2 if m else None
+
+
+def place(S, rows):
+    """p0, p1 [X, Y, Z at the top of the joist] and depth_in on each row that can be drawn; returns the not-drawn list."""
+    lv = json.load(open(os.path.join(S.sd, "skel", "levels.json")))
+    tos = {l["name"]: l.get("tos_steel_ft") for l in lv.get("levels") or []}
+    planes = collections.defaultdict(list)
+    for pl in lv.get("planes") or []:
+        planes[pl["level"]].append(pl)
+    claim = S.jc.get("plane_levels") or {}
+    well_inside = lambda pl, x, y: all(lo + 0.5 <= c <= hi - 0.5 for c, (lo, hi) in ((x, pl["area_ft"]["X"]), (y, pl["area_ft"]["Y"])))
+    reach = lambda pl, x, y: math.hypot(*(max(lo - c, 0, c - hi) for c, (lo, hi) in ((x, pl["area_ft"]["X"]), (y, pl["area_ft"]["Y"]))))
+    not_drawn = []
+    for j in rows:
+        ends = j.pop("_ends", None)
+        if ends is None and j.get("axis"):
+            h = j["drawn_ft"] / 2
+            ends = ((j["X_ft"] - h, j["Y_ft"]), (j["X_ft"] + h, j["Y_ft"])) if j["axis"] == "h" else ((j["X_ft"], j["Y_ft"] - h), (j["X_ft"], j["Y_ft"] + h))
+        if ends is None:
+            not_drawn.append({"id": j["id"], "why": "no drawn line"})
+            continue
+        mid = ((ends[0][0] + ends[1][0]) / 2, (ends[0][1] + ends[1][1]) / 2)
+        j["level"] = next((lvl for lvl, src in claim.items() if j["level"] in src and any(well_inside(pl, *mid) for pl in planes[lvl])), j["level"])
+        zs, between = [], False
+        for e in ends:
+            pl = elevations.plane_for(planes[j["level"]], e, mid)
+            if pl:
+                zs.append(elevations.plane_z(pl, *e))
+            elif j["level"] in claim:
+                zs.append(None)                                                    # its nominal is a datum, not a height
+            elif planes[j["level"]]:                                               # between planes (a hip bay): the lower of the nearest two
+                near = sorted(planes[j["level"]], key=lambda q: reach(q, *e))[:2]
+                zs.append(min(elevations.plane_z(q, *e) for q in near if reach(q, *e) <= reach(near[0], *e) + 1.0))
+                between = True
+            else:
+                zs.append(tos.get(j["level"]))
+        d = depths_of(j)
+        why = ("its level has no height outside its planes" if None in zs and j["level"] in claim else "no T/steel for its level" if None in zs
+               else "no depth: not in the joist schedule and not a standard designation" if d is None
+               else "two depths in the schedule and level ends" if d[0] != d[1] and abs(zs[0] - zs[1]) < 0.05 else None)
+        if why:
+            not_drawn.append({"id": j["id"], "why": why})
+            continue
+        j["p0"], j["p1"] = [round(ends[0][0], 3), round(ends[0][1], 3), round(zs[0], 3)], [round(ends[1][0], 3), round(ends[1][1], 3), round(zs[1], 3)]
+        j["depth_in"] = d[0] if d[0] == d[1] else list(d if zs[0] < zs[1] else d[::-1])        # two depths: the shallow end at the lower bearing
+        if between:
+            j["flag"] = (j.get("flag", "") + "; " if j.get("flag") else "") + "an end between roof planes: height from the nearest planes"
+    return not_drawn
+
+
+def joist_mesh(j):
+    """Display mesh of a placed joist (metres): a top and a bottom chord at its depth, the drop vertical; no web."""
+    a, b, d = j["p0"], j["p1"], j["depth_in"]
+    w, h = (8.0, 4.0) if j["kind"] == "joist girder" else (5.0, 2.5)                # chord size for display, in
+    verts, faces = [], []
+    for da, db in ((h / 2, h / 2), [x - h / 2 for x in (d if isinstance(d, list) else (d, d))]):
+        pa, pb = [a[0], a[1], a[2] - da / 12], [b[0], b[1], b[2] - db / 12]
+        L = math.dist(pa, pb)
+        ax = [(pb[i] - pa[i]) / L for i in range(3)]
+        n = math.hypot(ax[0], ax[1])
+        uw = [-ax[1] / n, ax[0] / n, 0.0]
+        v, f = C.box([(pa[i] + pb[i]) / 2 for i in range(3)], ax, uw, C.cross(ax, uw), L * 12, w, h)
+        faces += [[k + len(verts) for k in face] for face in f]
+        verts += v
+    return {"name": f"joist {j['id']} {j['designation']}", "collection": f"Joists/{j['level']}", "kind": "mesh", "layer": "joists",
+            "verts": [round(c, 4) for p in verts for c in p], "faces": faces}
+
+
+def off_support(rows, members, reach=2.0):
+    """Placed joists and girders with an end that no model member or joist girder holds: within reach ft in plan, its top
+    between the joist's bottom - 1 ft and its top + 1 ft (a column: any part of it in that band). A bearing wall is not in
+    the model, so a wall-bearing end is listed too; an end in the open is a line that is not a joist."""
+    cells = collections.defaultdict(list)
+    for a, b in [(m["p0"], m["p1"]) for m in members] + [(j["p0"], j["p1"]) for j in rows if j["kind"] == "joist girder" and "p0" in j]:
+        n = max(1, int(math.dist(a[:2], b[:2]) / 5))
+        for k in range(n + 1):
+            cells[(round((a[0] + (b[0] - a[0]) * k / n) / 10), round((a[1] + (b[1] - a[1]) * k / n) / 10))].append((a, b))
+
+    def held(e, depth_ft, own):
+        cx, cy = round(e[0] / 10), round(e[1] / 10)
+        for a, b in (s for i in (-1, 0, 1) for k in (-1, 0, 1) for s in cells.get((cx + i, cy + k), ())):
+            dx, dy = b[0] - a[0], b[1] - a[1]
+            L2 = dx * dx + dy * dy
+            t = min(1.0, max(0.0, ((e[0] - a[0]) * dx + (e[1] - a[1]) * dy) / L2)) if L2 > 0.01 else 0.0
+            if a is own or math.hypot(a[0] + t * dx - e[0], a[1] + t * dy - e[1]) > reach:
+                continue
+            zlo, zhi = (min(a[2], b[2]), max(a[2], b[2])) if L2 <= 0.01 else (a[2] + t * (b[2] - a[2]),) * 2
+            if zlo <= e[2] + 1 and zhi >= e[2] - depth_ft - 1:
+                return True
+        return False
+
+    out = []
+    for j in rows:
+        if "p0" in j:
+            d = j["depth_in"]
+            out += [{"id": j["id"], "level": j["level"], "end": e} for e in (j["p0"], j["p1"]) if not held(e, max(d if isinstance(d, list) else [d]) / 12, j["p0"])]
     return out
 
 
@@ -279,14 +438,21 @@ def main(sd, out_path=None):
     if os.path.exists(sched_path):                                                 # the schedule reader's facts per designation
         sched = {spell(d["designation"]): d for d in json.load(open(sched_path)).get("designations") or [] if d.get("designation")}
         for j in rows:
-            for key in ("depth_in", "lb_ft", "seat"):
+            for key in ("depth_in", "type", "lb_ft", "seat"):
                 if (sched.get(spell(j["designation"])) or {}).get(key) is not None:
                     j[key] = sched[spell(j["designation"])][key]
+    not_drawn = place(S, rows)
+    meshes = [joist_mesh(j) for j in rows if "p0" in j]
+    if not out_path:
+        json.dump(meshes, open(os.path.join(sd, "data", "joist_meshes.json"), "w"), separators=(",", ":"))
+    model = os.path.join(sd, "data", "model_members.json")                         # tools/assemble.py: run again after it for this check
+    loose = off_support(rows, json.load(open(model))) if os.path.exists(model) else None
     kinds = collections.Counter(j["kind"] for j in rows)
     basis = (f"tools/joists.py: {len(lines)} drawn joist lines (config joists.lines), {len(read)} rows the region readers removed as joists, "
              f"{kinds['joist girder']} joist girders by label; drawn length (bearing seats not added); the split by designation is approximate where "
              "a label is typical for a zone")
-    json.dump({"basis": basis, "joists": rows, "not_counted": skipped}, open(out_path or os.path.join(sd, "data", "joists.json"), "w"))
+    json.dump({"basis": basis, "joists": rows, "not_counted": skipped, "not_drawn": not_drawn, **({} if loose is None else {"off_support": loose})},
+              open(out_path or os.path.join(sd, "data", "joists.json"), "w"))
     by = collections.defaultdict(lambda: [0, 0.0])
     for j in rows:
         by[(j["kind"], j["level"])][0] += 1
@@ -296,6 +462,8 @@ def main(sd, out_path=None):
     print(f"{len(rows)} rows ({dict(kinds)}), {sum(j['drawn_ft'] for j in rows):.0f} LF; from lines {len(lines)}, from readers {len(read)}; "
           f"flagged {sum('flag' in j for j in rows)}; removed rows naming a joist that were not counted: {len(skipped)} "
           f"{dict(collections.Counter(s['why'].split(':')[0] for s in skipped))}")
+    print(f"placed {len(meshes)} of {len(rows)}; not drawn {len(not_drawn)} {dict(collections.Counter(n['why'] for n in not_drawn))}; ends on no model "
+          f"member: {'no model yet' if loose is None else dict(collections.Counter(str(e['level']) for e in loose))}")
     return rows, skipped
 
 

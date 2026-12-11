@@ -11,7 +11,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 import joists
 
 
-def make_set(sd, segments, lines, config, rows=(), unlabeled=(), answers=(), region=None):
+def make_set(sd, segments, lines, config, rows=(), unlabeled=(), answers=(), region=None, levels=None, files=None):
     """One sheet at 0.1 ft/pt, X = x/10, Y = (500 - y)/10; the view owns X < 30 ft."""
     for d in ("data", "skel", "verify"):
         os.makedirs(os.path.join(sd, d))
@@ -19,7 +19,9 @@ def make_set(sd, segments, lines, config, rows=(), unlabeled=(), answers=(), reg
     W("config.json", {"plans": {"1": {"ft_per_pt": 0.1, "member_w": [0.84], "level": "L2"}}, "joists": config})
     W("skel/grids.json", {"sheets": [{"page": 1, "view": None, "transform": {"X_ft": [0.1, 0, 0], "Y_ft": [0, -0.1, 50]},
                                       "owned_region_ft": region or {"X": [None, 30], "Y": [None, None]}}]})
-    W("skel/levels.json", {"sheet_levels": [{"page": 1, "view": None, "level": "ROOF"}]})
+    W("skel/levels.json", levels or {"levels": [{"name": "ROOF", "tos_steel_ft": 30.0}], "sheet_levels": [{"page": 1, "view": None, "level": "ROOF"}]})
+    for n, o in (files or {}).items():
+        W(n, o)
     W("data/p01.json", {"segments": segments, "lines": lines})
     W("data/frozen_unlabeled_p01.json", list(unlabeled))
     with open(os.path.join(sd, "data", "frozen_p01.csv"), "w", newline="") as f:
@@ -34,6 +36,15 @@ def run(**kw):
         make_set(sd, **kw)
         with contextlib.redirect_stdout(io.StringIO()):
             return joists.main(sd)
+
+
+def run_files(**kw):
+    """The two files a run writes: data/joists.json and data/joist_meshes.json."""
+    with tempfile.TemporaryDirectory() as sd:
+        make_set(sd, **kw)
+        with contextlib.redirect_stdout(io.StringIO()):
+            joists.main(sd)
+        return [json.load(open(os.path.join(sd, "data", n))) for n in ("joists.json", "joist_meshes.json")]
 
 
 def joist(y, x0=20, x1=180, w=0.24, ticks=(60, 100, 140)):
@@ -64,6 +75,17 @@ class Lines(unittest.TestCase):
         _, skipped = run(segments=segs, lines=typ, rows=ledger, config=spec, region={"X": [None, None], "Y": [None, None]})
         self.assertEqual([s["why"] for s in skipped], ["a line of 148 ft: over max_ft, not a joist"])       # the long ticked line is not a joist
 
+    def test_end_pieces_run_to_the_shared_support_and_a_free_end_is_drawn_like_the_other(self):
+        ticks = lambda y, *xs: [[0.24, x, y - 2, x, y + 2] for x in xs]
+        P = lambda y, *runs: [[0.24, a, y, b, y] for a, b in runs]
+        floor = P(100, (20, 25), (25, 40), (40, 140), (140, 155), (155, 160), (160, 165), (165, 180), (180, 280), (280, 295), (295, 300)) + ticks(100, 60, 100, 200, 240)
+        roof = P(200, (20, 160), (160, 300), (300, 320), (150, 162)) + ticks(200, 60, 100, 200, 240)       # 300-320: the next bay, clipped
+        dash = P(300, (20, 160), (160, 195)) + ticks(300, 60, 100)                                         # 35 pt: a dash of another line
+        rows, _ = run(segments=floor + roof + dash, lines=[label("36CJ1 (TYP)", 100, 110)],
+                      config={"lines": [{"pages": [1], "w": [0.24], "ticks": True, "min_pt": 38}], "readers": False})
+        self.assertEqual(sorted((j["Y_ft"], j["X_ft"], j["drawn_ft"]) for j in rows),
+                         [(20.0, 9.0, 14.0), (30.0, 9.0, 14.0), (30.0, 23.0, 14.0), (40.0, 9.0, 14.0), (40.0, 23.0, 14.0)])
+
     def test_unticked_lines_need_their_spec(self):
         segs = [[0.42, 50, 100, 50, 300], [0.42, 50, 120, 50, 280], [0.42, 70, 100, 70, 300]]            # the first joist is drawn twice
         rows, _ = run(segments=segs, lines=[label("J-9", 60, 200, False)],
@@ -86,6 +108,31 @@ class Readers(unittest.TestCase):
         self.assertEqual(sorted((s["id"], s["why"].split(":")[0]) for s in skipped),
                          [("U1-003", "a stroke under 5 ft"), ("U1-004", "no designation in the reader's reason"),
                           ("U1-005", "outside its view's owned region (another sheet counts it)")])
+
+
+class Placed(unittest.TestCase):
+    def test_heights_depths_ids_meshes_and_ends_without_support(self):
+        levels = {"levels": [{"name": "L2", "tos_steel_ft": 20.0}, {"name": "LOW", "tos_steel_ft": 20.0}],
+                  "sheet_levels": [{"page": 1, "view": None, "level": "L2"}],
+                  "planes": [{"level": "LOW", "area_ft": {"X": [0, 20], "Y": [0, 20]}, "z": [10, 0.1, 0]}]}
+        segs = joist(100) + [[0.42, 50, 320, 50, 460], [0.42, 250, 320, 250, 460], [0.84, 20, 400, 180, 400], [0.84, 60, 400, 140, 400]]
+        sched = {"designations": [{"designation": "J-9", "depth_in": 16}, {"designation": "RG1", "depth_in": None, "type": "33G/46G 9N"}]}
+        conf = {"lines": [{"pages": [1], "w": [0.24], "ticks": True}, {"pages": [1], "w": [0.42], "ticks": False, "axis": "v", "min_pt": 60}],
+                "readers": False, "girders": {"label": "^(RG\\d+)", "w": [0.84]}, "plane_levels": {"LOW": ["L2"]}}
+        beam = {"name": "B1", "kind": "beam", "size": "W16X26", "p0": [2, 0, 20], "p1": [2, 50, 20]}
+        out, meshes = run_files(segments=segs, lines=[label("24K5", 100, 99), label("J-9", 60, 390, False), label("RG1", 100, 395), label("J-7", 260, 390, False)],
+                                config=conf, levels=levels, region={"X": [None, None], "Y": [None, None]},
+                                files={"skel/joists.json": sched, "data/model_members.json": [beam]})
+        got = {j["id"]: (j["designation"], j["level"], j.get("p0"), j.get("p1"), j.get("depth_in")) for j in out["joists"]}
+        self.assertEqual(got, {"J1-0000": ("24K5", "L2", [2.0, 40.0, 20.0], [18.0, 40.0, 20.0], 24.0),           # the level's T/steel, depth from the designation
+                               "J1-0001": ("J-9", "LOW", [5.0, 4.0, 10.5], [5.0, 18.0, 10.5], 16),               # one run of ids per page; inside the low plane
+                               "J1-0002": ("J-7", "L2", None, None, None),                                       # outside it; no depth anywhere
+                               "JG1-000": ("RG1", "LOW", [2.0, 10.0, 10.2], [18.0, 10.0, 11.8], [33.0, 46.0])})  # the longer line; shallow at the low end
+        self.assertEqual(out["not_drawn"], [{"id": "J1-0002", "why": "no depth: not in the joist schedule and not a standard designation"}])
+        self.assertEqual([(m["name"], m["layer"], len(m["verts"]) // 3, len(m["faces"])) for m in meshes][0], ("joist J1-0000 24K5", "joists", 16, 12))
+        z = [m for m in meshes if "RG1" in m["name"]][0]["verts"][2::3]
+        self.assertAlmostEqual(min(z), (10.2 - 33 / 12) * 0.3048, 3)                                            # bottom chord at the depth
+        self.assertEqual([(e["id"], e["end"]) for e in out["off_support"] if e["id"] == "J1-0000"], [("J1-0000", [18.0, 40.0, 20.0])])
 
 
 class Girders(unittest.TestCase):

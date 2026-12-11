@@ -39,6 +39,7 @@ Each check asks one question in a different way from how the model was built, an
 | Near-duplicates across sheets | Are there same-size parallel members from different sheets 0.5 to 3 ft apart? | Each class explained (an expansion joint's double line is one) |
 | Counts across like floors | Do typical floors agree on pieces per size, braces and joists? | Differences named (a heavier frame on one floor is in the elevations) |
 | Joist count | Do joists per bay agree with the printed equal-spacing strings, and joists per sheet with the joist labels where each joist is labelled? | Equal, or the difference explained (openings; labels in a strip the next sheet owns) |
+| Joist ends | Does every placed joist and girder end sit on a model member or a joist girder at its height (`off_support` in `data/joists.json`, after Assemble and Elevations)? | A few percent at most, each group explained (a bearing wall, an edge the model does not hold) |
 | Self-check asserts | Does each geometry helper give known answers on small cases? | Module runs clean |
 
 ## Rules
@@ -77,6 +78,8 @@ Each check asks one question in a different way from how the model was built, an
 | The stroke check calls a sheet's member width a hatch width | The check included a light width shared with joists; check the heavy widths |
 | Joists on one area about double the count next to it | Each joist drawn as two overlapping strokes, counted per stroke |
 | More joists than joist labels on sheets either side of a match line | Joists drawn on both sheets counted on both |
+| Most joist ends stop a few feet short of their girders, or run a few feet past them | The end pieces of the drawn line were not followed to the support, or the next bay's pieces were added; the drawn length is wrong by the same amount |
+| Girder ends sit several feet from their columns | The girder is drawn twice on one line and the shorter line was taken |
 
 ## Closing honestly
 
