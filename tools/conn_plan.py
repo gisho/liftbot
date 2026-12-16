@@ -21,8 +21,7 @@ What the set prints goes in these optional keys of "connections" (a set without 
       the database rows, flagged. "tab_w_in": printed plate width. "tab_weld_in": printed fillet, both sides.
   "web_tab": {"stiffener_t_in": 0.5, "t_in": optional, "basis": "the detail"}  a beam end framing into the web of a W
       column whose web direction was read: the tab is extended from the web past the flange tips (tab width + (bf - tw)/2
-      of the column) with a stiffener between the column flanges at its top and at its bottom. A frame beam into the web of
-      its brace joint's column keeps the plate without the stiffeners (the frame's own detail governs; listed).
+      of the column) with a stiffener between the column flanges at its top and at its bottom.
   "gusset_by_brace": {"<brace size>": {"t_in": 0.75, "bolt_d_in": 1.0, "min_edges_in": {"lower": [on the beam or base
       plate, on the column], "upper": [..]}}}  printed gusset thickness per brace (a plate shared by two braces takes
       the thicker); the shape stays the database's, and an edge shorter than the printed minimum is flagged.
@@ -36,7 +35,18 @@ What the set prints goes in these optional keys of "connections" (a set without 
       reach of each point, its beam ends at that height framing into the flange or the web): thickness = the beam flange +
       add_t_in rounded up to 1/8 in, between the column flanges (both sides of the web for a beam into the flange); a plate
       level already there serves the next beam, and a point tied to no beam end is listed.
-A printed base plate text with a thickness but no full plan size keeps its thickness on the database's plan size, flagged.
+      A rule may add "past_tips_in": 1.5 and "taper": 2 (a plate at a web runs on past the flange tips and tapers to the beam
+      flange: counted as that rectangle) and "perp_gap_in": 4 (a beam into the web beside the rule's continuity plates:
+      its extended plate's stiffeners within that clear distance of one are not placed, the plates stand in).
+  "moment_ends": {"marks": [[X_ft, Y_ft, Z_ft], ...], "add_t_in": 0.125, "reach_ft": 2, "basis": {"flange": .., "web": ..,
+      "member": ..}, and the three rule keys above}  moment marks read off the plans. A mark ties to the one beam end it
+      sits on (on the beam's line, ahead of the end by no more than reach_ft); a mark on no end or on two is listed. The
+      end's support gives the case: into a column flange (continuity plates), into a column web (flange plates), onto a
+      member (no plate). Each takes the plates of "flange_plates" by the same rule; every flange end, of both keys, is
+      placed before any web end. The welded flanges are flagged on the tab and counted in one question, not in the welds.
+A beam into the web of a brace joint's column, in the frame or square to it, keeps the extended plate without the stiffeners
+(the joint's own plates govern; listed). A printed base plate text with a thickness but no full plan size keeps its
+thickness on the database's plan size, flagged.
 Reads data/model_members.json, data/supports.json, skel/columns.json. usage: python3 tools/conn_plan.py <set_dir>
 """
 import collections
@@ -123,6 +133,22 @@ def defaults():
     return {(build3d.norm(r[1]), r[4]): dict(zip(head, r)) for r in rows[4:] if len(r) > 4}
 
 
+def ends_at(beams, X, Y, Z, reach=2.0, off=0.25, dz=1.5):
+    """Beam ends a plan mark sits on: the mark lies on the beam's line (within off ft), ahead of the end by no more than reach ft
+    (a mark is a paper size, drawn beside the joint on the member it marks), at that height (within dz ft).
+    [(member name, "a" | "b")]: exactly one is a tie."""
+    out = []
+    for m in beams:
+        for e, (p, q) in (("a", (m["p0"], m["p1"])), ("b", (m["p1"], m["p0"]))):
+            run = math.hypot(q[0] - p[0], q[1] - p[1])
+            if run < 1e-6 or abs(p[2] - Z) > dz:
+                continue
+            ux, uy = (q[0] - p[0]) / run, (q[1] - p[1]) / run
+            if 0 < (X - p[0]) * ux + (Y - p[1]) * uy <= min(reach, run) and abs((Y - p[1]) * ux - (X - p[0]) * uy) <= off:
+                out.append((m["name"], e))
+    return out
+
+
 def family(size):
     m = re.match(r"(HSS|MC|HP|W|M|S|C)\d", size or "")
     return FAMILY.get(m.group(1)) if m else None
@@ -202,33 +228,75 @@ def main(sd):
             if into and size in dims:
                 col_ends.append((tab, into, p[2], cs, dims[size]))
 
-    taken = []                                                     # plates at the beam flanges, in the column a plan point names:
-    for rule in sorted(cfg.get("flange_plates") or [], key=lambda r: r["into"] != "flange"):     # (column, beam or None = both sides of the web, height)
+    hits = []                                                      # plates at the beam flanges, in the column: (column end, rule, basis, tie)
+    for rule in sorted(cfg.get("flange_plates") or [], key=lambda r: r["into"] != "flange"):     # a plan point names the column
         why_ = rule.get("basis") or "config flange_plates"
         for X, Y, Z in rule["at"]:
             d, name = min(((math.dist(by_name[t["support"]]["p0"][:2], (X, Y)), t["support"]) for t, _, z, _, _ in col_ends if abs(z - Z) < 1.5),
                           default=(9e9, None))
-            hits = [h for h in col_ends if h[0]["support"] == name and h[1] == rule["into"] and abs(h[2] - Z) < 1.5 and d <= (rule.get("reach_ft") or 8)]
-            if not hits:
+            got = [h for h in col_ends if h[0]["support"] == name and h[1] == rule["into"] and abs(h[2] - Z) < 1.5 and d <= (rule.get("reach_ft") or 8)]
+            if not got:
                 reason(f"point {X:g}, {Y:g}, {Z:g}", "", f"flange plates ({why_}): no beam end into a column {rule['into']} within reach of the point",
                        "flange plates: a plan point tied to no beam end")
-            for tab, into, z, cs, bs in hits:
-                tp = math.ceil((bs["tf"] + rule.get("add_t_in", 0) - 1 / 64) * 8) / 8      # up to 1/8 in; a 0.63 flange is 5/8
-                zs, who = [], tab["member"] if into == "web" else None
-                for zz in (bs["d"] / 2 - bs["tf"] / 2, bs["tf"] / 2 - bs["d"] / 2):      # a plate already at this height serves this beam too
-                    zp = z + (zz - bs["d"] / 2) / 12
-                    if not any(c == name and abs(zp - z2) < 0.125 and (w is None or who is None or w == who) for c, w, z2 in taken):
-                        taken.append((name, who, zp))
-                        zs.append(round(zz, 3))
-                if not zs and into == "web" and tab.pop("column_plates", None):
-                    tab["flags"] = tab["flags"] + ["the column's continuity plates at the beam flanges stand in for the extended plate's stiffeners"]
-                if zs:
-                    tab["column_plates"] = {
-                        "kind": "flange plates" if into == "web" else "continuity plates", "into": into, "t_in": tp, "w_in": round((cs["bf"] - cs["tw"]) / 2, 3),
-                        "L_in": round(cs["d"] - 2 * cs["tf"], 3), "z_in": zs,
-                        "flags": [f"plate at each beam flange between the column flanges, t = the beam flange {bs['tf']:g} + {rule.get('add_t_in', 0):g} in "
-                                  f"rounded up to 1/8 in ({why_}); tied to the column nearest the plan point {X:g}, {Y:g}"
-                                  + ("; the part past the flange tips and its taper are not counted" if into == "web" else "")] + printed}
+            hits += [(h, rule, why_, f"tied to the column nearest the plan point {X:g}, {Y:g}") for h in got]
+    me, marked, welded = cfg.get("moment_ends") or {}, collections.defaultdict(list), []     # a plan mark names the beam end it sits on
+    for X, Y, Z in me.get("marks") or []:
+        got = ends_at([m for m in M if m["kind"] == "beam"], X, Y, Z, me.get("reach_ft") or 2.0)
+        if len(got) == 1:
+            marked[got[0]].append(f"{X:g}, {Y:g}")
+        else:
+            reason(f"point {X:g}, {Y:g}, {Z:g}", "", f"moment mark on {len(got) or 'no'} beam end{'' if len(got) == 1 else 's'}: not tied, nothing placed",
+                   "moment mark tied to no single beam end")
+    for (name, e), pts in marked.items():                          # the case is where the end frames: a column flange, a column web, a member
+        tab = next((t for t in plan["tabs"] if t["member"] == name and t["end"] == e), None)
+        h = next((h for h in col_ends if h[0] is tab), None)
+        case = h[1] if h else "member" if tab and ((S.get(name) or {}).get(e) or {}).get("kind") == "member" else None
+        if not case:
+            reason(name, e, "moment mark on an end with no shear tab, or on a column that is not a W with its web direction read: nothing placed",
+                   "moment mark on an end that takes no plate")
+            continue
+        why_, where = (me.get("basis") or {}).get(case) or "config moment_ends", f"moment mark at {' and '.join(pts)}"
+        tab["flags"] = tab["flags"] + [f"moment connection, beam into a {'column ' if h else ''}{case} ({why_}; {where}): flanges welded full penetration "
+                                       "top and bottom, not in the fillet weld count"]
+        welded.append((dims.get(aisc(by_name[name].get("size")) or "") or {}).get("bf", 0))
+        if h:
+            hits.append((h, me, why_, where))
+    taken = []                                                     # (column, beam or None = both sides of the web, height, printed gap, thickness)
+    for (tab, into, z, cs, bs), rule, why_, where in sorted(hits, key=lambda x: x[0][1] != "flange"):       # every flange end before any web end
+        name, add = tab["support"], rule.get("add_t_in", 0)
+        tp = math.ceil((bs["tf"] + add - 1 / 64) * 8) / 8          # up to 1/8 in; a 0.63 flange is 5/8
+        zs, who = [], tab["member"] if into == "web" else None
+        for zz in (bs["d"] / 2 - bs["tf"] / 2, bs["tf"] / 2 - bs["d"] / 2):      # a plate already at this height serves this beam too
+            zp = z + (zz - bs["d"] / 2) / 12
+            if not any(c == name and abs(zp - z2) < 0.125 and (w is None or who is None or w == who) for c, w, z2, _, _ in taken):
+                taken.append((name, who, zp, rule.get("perp_gap_in"), tp))
+                zs.append(round(zz, 3))
+        if not zs and into == "web" and tab.pop("column_plates", None):
+            tab["flags"] = tab["flags"] + ["the column's continuity plates at the beam flanges stand in for the extended plate's stiffeners"]
+        if zs:
+            w, past = round((cs["bf"] - cs["tw"]) / 2, 3), "; the part past the flange tips and its taper are not counted" if into == "web" else ""
+            if past and rule.get("past_tips_in") is not None:     # printed: on past the flange tips, then tapered to the beam flange
+                w = round(w + rule["past_tips_in"] + (rule.get("taper") or 0) * max(0.0, (cs["d"] - 2 * cs["tf"] - bs["bf"]) / 2), 3)
+                past = f"; {rule['past_tips_in']:g} in past the flange tips and a {rule.get('taper') or 0:g} to 1 taper to the beam flange (printed), counted as a rectangle"
+            tab["column_plates"] = {
+                "kind": "flange plates" if into == "web" else "continuity plates", "into": into, "t_in": tp, "w_in": w,
+                "L_in": round(cs["d"] - 2 * cs["tf"], 3), "z_in": zs,
+                "flags": [f"plate at each beam flange between the column flanges, t = the beam flange {bs['tf']:g} + {add:g} in "
+                          f"rounded up to 1/8 in ({why_}); {where}" + past] + printed}
+    for tab, into, z, cs, bs in col_ends:                          # a web end beside continuity plates: within the printed gap they stand in
+        cp = tab.get("column_plates") or {}
+        near = [(z2, g, t2) for c, w, z2, g, t2 in taken if c == tab["support"] and w is None and g] if cp.get("kind") == "stiffeners" else []
+        keep = [zz for zz in cp.get("z_in") or []                  # the gap runs from the extended plate's edge to the face of the plate
+                if all(abs(z + (zz - bs["d"] / 2) / 12 - z2) * 12 - (t2 - cp["t_in"]) / 2 > g for z2, g, t2 in near)]
+        if near and len(keep) < len(cp["z_in"]):
+            tab["flags"] = tab["flags"] + [f"beside the column's continuity plates: {len(cp['z_in']) - len(keep)} of the extended plate's stiffeners lie within "
+                                           f"{near[0][1]:g} in of one and are not placed, {len(keep)} kept (printed rule)"]
+            reason(tab["member"], tab["end"], f"web end beside continuity plates: {len(cp['z_in']) - len(keep)} stiffeners within the printed gap, not placed",
+                   "web end beside continuity plates: stiffeners within the printed gap not placed")
+            if keep:
+                cp["z_in"] = keep
+            else:
+                del tab["column_plates"]
 
     braces = [m for m in M if m["kind"] == "brace"]
     beams, cols = [m for m in M if m["kind"] == "beam"], [m for m in M if m["kind"] == "column"]
@@ -259,18 +327,23 @@ def main(sd):
         plan["joints"].append(dict(j, id=f"K{k:03d}", t_in=gt, lap_in=gl, edge_in=EDGE, weld_in=WELD.get(max(got.values(), default=gt), 0.25),
                                    brace_bolts=use, bolt_d_in=jd, weld_basis="database weld for the gusset thickness", flags=gflags + printed))
 
-    for j in plan["joints"]:                                       # a frame beam into the web of its brace joint's column:
-        cj, b0 = by_name.get(j.get("column")), by_name[j["braces"][0]["member"]]      # the frame's own detail, not the gravity stiffeners
-        fx, fy = b0["p1"][0] - b0["p0"][0], b0["p1"][1] - b0["p0"][1]
+    for in_frame, j in ((f, j) for f in (True, False) for j in plan["joints"]):      # a beam into the web of a brace joint's column: the
+        cj, b0 = by_name.get(j.get("column")), by_name[j["braces"][0]["member"]]      # joint's own detail, not the gravity stiffeners (a
+        fx, fy = b0["p1"][0] - b0["p0"][0], b0["p1"][1] - b0["p0"][1]                 # corner column: in one frame, square to the other)
         for tab, into, z, _, _ in col_ends if cj else []:
             m = by_name[tab["member"]]
             mx, my = m["p1"][0] - m["p0"][0], m["p1"][1] - m["p0"][1]
             if (tab.get("column_plates") or {}).get("kind") == "stiffeners" and math.dist(by_name[tab["support"]]["p0"][:2], cj["p0"][:2]) < 0.75 \
-                    and abs(z - j["wp"][2]) < 2.5 and abs(mx * fx + my * fy) > 0.9 * math.hypot(mx, my) * math.hypot(fx, fy):
+                    and abs(z - j["wp"][2]) < 2.5 and (abs(mx * fx + my * fy) > 0.9 * math.hypot(mx, my) * math.hypot(fx, fy)) == in_frame:
                 del tab["column_plates"]
-                tab["flags"] = tab["flags"] + ["at a brace joint, in the frame: the frame's own detail governs, the extended plate's stiffeners are not placed"]
-                reason(tab["member"], tab["end"], "frame beam into the web of its brace joint's column: stiffeners per the frame's own detail, not placed",
-                       "frame beam at a brace joint: stiffeners not placed")
+                if in_frame:
+                    tab["flags"] = tab["flags"] + ["at a brace joint, in the frame: the frame's own detail governs, the extended plate's stiffeners are not placed"]
+                    reason(tab["member"], tab["end"], "frame beam into the web of its brace joint's column: stiffeners per the frame's own detail, not placed",
+                           "frame beam at a brace joint: stiffeners not placed")
+                else:                                               # the joint's stiffener plates, top and bottom, take the beam square to the frame
+                    tab["flags"] = tab["flags"] + ["at a brace joint, square to the frame: the joint's own plates stand in, the extended plate's stiffeners are not placed"]
+                    reason(tab["member"], tab["end"], "beam square to the frame into the web of a brace joint's column: the joint's plates stand in, stiffeners not placed",
+                           "beam square to the frame at a brace joint: stiffeners not placed")
 
     sched, pb = J("skel/columns.json"), cfg.get("post_bearing") or {}
     marks = {b["mark"]: b for b in sched.get("base_plates") or [] if b.get("mark")}
@@ -366,7 +439,9 @@ def main(sd):
                  if not any(cfg.get(k) is not None for k in ("web_tab", "post_bearing", "flange_plates")) else
                  "stiffeners are placed only where a printed detail is configured (web_tab, post_bearing, flange_plates); other typical parts "
                  "are not placed (count them from the typical details)"] + \
-        [f"{n} {k}" for k, n in sorted(why.items())]
+        [f"{n} {k}" for k, n in sorted(why.items())] + \
+        ([f"moment connections: {len(welded)} beam ends with flanges welded full penetration top and bottom ({sum(welded) * 2 / 12:.0f} ft of "
+          "flange width), not in the fillet weld count"] if welded else [])
     json.dump(plan, open(old, "w"), indent=0)
     json.dump({"no_tab": reasons, "counts": dict(why), "questions": questions}, open(os.path.join(sd, "data", "conn_reasons.json"), "w"), indent=0)
     print({k: len(v) for k, v in plan.items() if isinstance(v, list)}, "| nothing placed, by reason:", dict(why))

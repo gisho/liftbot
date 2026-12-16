@@ -14,23 +14,26 @@ HAS_DB = os.path.exists(os.path.join(conn_plan.DB, "Connections_Defaults.csv"))
 M = lambda name, kind, size, p0, p1, **k: dict(name=name, kind=kind, size=size, p0=p0, p1=p1, flags=[], level=None, **k)
 
 
-def members(web="y", flags=(), extra=()):
+def members(web="y", flags=(), extra=(), braces=True, bx="W14X22"):
     col = lambda name, x, y: dict(M(name, "column", "W12X65", [x, y, -1], [x, y, 20], web=web), flags=list(flags))
+    frame = [M("K1", "brace", "B-1", [0, 0, -1], [0, 20, 20]), M("K2", "brace", "B-2", [0, 20, -1], [0, 0, 20])]   # a frame along Y
     return [col("C1", 0, 0), col("C2", 30, 0), col("C3", 0, 20),
-            M("BX", "beam", "W14X22", [0, 0, 20], [30, 0, 20]),          # along X: into the webs of C1 and C2 when the webs run along Y
+            M("BX", "beam", bx, [0, 0, 20], [30, 0, 20]),                # along X: into the webs of C1 and C2 when the webs run along Y
             M("BY", "beam", "W18X55", [0, 0, 20], [0, 20, 20]),          # along Y, the frame beam: into the flanges of C1 and C3
             M("P1", "column", "HSS6X6X3/8", [15, 0, 20], [15, 0, 28]),   # a post that starts on BX
-            M("K1", "brace", "B-1", [0, 0, -1], [0, 20, 20]), M("K2", "brace", "B-2", [0, 20, -1], [0, 0, 20]), *extra]   # a frame along Y
+            *(frame if braces else []), *extra]
 
 
 SUPPORTS = {"BX": {"a": {"support": "C1", "kind": "column"}, "b": {"support": "C2", "kind": "column"}},
             "BY": {"a": {"support": "C1", "kind": "column"}, "b": {"support": "C3", "kind": "column"}},
             "BF": {"a": {"support": "P1", "kind": "column"}}, "P1": {"a": {"support": "BX", "kind": "member"}},
-            "P2": {"a": {"support": "BH", "kind": "member"}}}
+            "P2": {"a": {"support": "BH", "kind": "member"}}, "BG": {"a": {"support": "BX", "kind": "member"}}}
 READING = {"columns": [{"X_ft": 0, "Y_ft": 0, "base_plate": {"mark": "BP1", "size_printed": 'PL 1" x 12" x 12"'}},
                        {"X_ft": 30, "Y_ft": 0, "base_plate": {"mark": "BP2", "size_printed": 'PL 2" x 14" x VARIES'}}]}
 BEARING = {"t_in": 0.5, "wider_in": 1.0, "stiffener_t_in": 0.25, "bolts": {"n": 2, "d_in": 0.75}, "basis": "the detail"}
 WEB = {"stiffener_t_in": 0.5}
+GIRT = M("BG", "beam", "W14X22", [10, 0, 20], [10, 12, 20])            # a beam that frames onto BX
+MOMENT = {"add_t_in": 0.125, "past_tips_in": 1.5, "taper": 2.0, "basis": {"flange": "detail F", "web": "detail W", "member": "detail M"}}
 REACH = 5.805                                                           # (bf - tw) / 2 of the column: 12.0 and 0.39 in
 
 
@@ -45,7 +48,8 @@ class PrintedRules(unittest.TestCase):
                           ("config.json", {"connections": keys})):
             json.dump(obj, open(os.path.join(sd, name), "w"))
         conn_plan.main(sd)
-        self.reasons = json.load(open(os.path.join(sd, "data", "conn_reasons.json")))["counts"]
+        why = json.load(open(os.path.join(sd, "data", "conn_reasons.json")))
+        self.reasons, self.questions = why["counts"], why["questions"]
         return json.load(open(os.path.join(sd, "data", "conn_plan.json")))
 
     def build(self, plan):
@@ -78,12 +82,12 @@ class PrintedRules(unittest.TestCase):
         self.assertIn("W18 is not in the printed table", tabs["BY", "a"]["flags"][0])
 
     def test_an_end_into_a_column_web_gets_the_extended_plate_and_its_stiffeners(self):
-        plan = self.run_plan(web_tab=WEB)
+        plan = self.run_plan(members(braces=False), web_tab=WEB)
         tabs = {(t["member"], t["end"]): t for t in plan["tabs"]}
         self.assertEqual((tabs["BX", "a"]["reach_in"], tabs["BX", "b"]["w_in"]), (REACH, 4.5 + REACH))
         self.assertEqual(tabs["BX", "a"]["column_plates"]["z_in"], [4.75, -4.75])                 # above and below the 9 in plate
         self.assertNotIn("reach_in", tabs["BY", "a"])                                             # into the flange: a plain tab
-        b = self.build(plan)                                                                     # C1 holds a brace joint: BX is square to that frame
+        b = self.build(plan)
         self.assertEqual(sorted(p["name"] for p in b.plates if p["kind"] == "stiffeners"),
                          ["stiffener BX a 0", "stiffener BX a 1", "stiffener BX b 0", "stiffener BX b 1"])
         self.assertAlmostEqual(b.trim["BX"]["a"], (0.39 / 2 + REACH + 0.5) / 12, 4)               # the beam stops past the flange tips
@@ -93,6 +97,13 @@ class PrintedRules(unittest.TestCase):
     def test_no_web_direction_no_extended_plate(self):
         unread = self.run_plan(members(flags=["web direction not read: shown along Y"]), web_tab=WEB)
         self.assertFalse(any("reach_in" in t for t in unread["tabs"]))
+
+    def test_a_beam_square_to_the_frame_at_a_brace_joint_leaves_the_stiffeners_to_the_joint(self):
+        tabs = {(t["member"], t["end"]): t for t in self.run_plan(web_tab=WEB)["tabs"]}           # C1 holds a brace joint of the frame along Y
+        self.assertEqual(("reach_in" in tabs["BX", "a"], "column_plates" in tabs["BX", "a"]), (True, False))
+        self.assertIn("square to the frame", tabs["BX", "a"]["flags"][-1])
+        self.assertEqual(tabs["BX", "b"]["column_plates"]["kind"], "stiffeners")                  # C2 holds no joint
+        self.assertEqual(self.reasons.get("beam square to the frame at a brace joint: stiffeners not placed"), 1)
 
     def test_a_frame_beam_at_its_brace_joint_keeps_the_plate_without_the_gravity_stiffeners(self):
         turned = self.run_plan(members(web="x"), web_tab=WEB)                                     # webs along X: the frame beam BY frames into them
@@ -144,6 +155,58 @@ class PrintedRules(unittest.TestCase):
         self.assertEqual(self.reasons.get("flange plates: a plan point tied to no beam end"), 1)
         kinds = [p["kind"] for p in self.build(plan).plates]
         self.assertEqual((kinds.count("continuity plates"), kinds.count("flange plates"), kinds.count("stiffeners")), (4, 1, 2))
+
+
+    def test_moment_marks_by_case(self):
+        marks = [[0, 1, 20], [0, 1.3, 20], [1, 0, 20], [10, 1, 20], [50, 50, 20]]                 # BY a twice, BX a, BG a, nothing
+        plan = self.run_plan(members(braces=False, extra=[GIRT]), web_tab=WEB, moment_ends=dict(MOMENT, marks=marks))
+        tabs = {(t["member"], t["end"]): t for t in plan["tabs"]}
+        cp = tabs["BY", "a"]["column_plates"]                                                     # into the column flange
+        self.assertEqual((cp["kind"], cp["t_in"], len(cp["z_in"])), ("continuity plates", 0.75, 2))                # 0.63 + 0.125, up to 1/8 in
+        self.assertIn("(detail F); moment mark at 0, 1 and 0, 1.3", cp["flags"][0])                 # two marks, one set of plates
+        cp = tabs["BX", "a"]["column_plates"]                                                     # into the column web: the top level is taken
+        self.assertEqual((cp["kind"], cp["t_in"], len(cp["z_in"])), ("flange plates", 0.5, 1))
+        self.assertAlmostEqual(cp["w_in"], REACH + 1.5 + 2.0 * (10.89 - 5.0) / 2, 2)              # past the tips, tapered to the 5 in flange
+        self.assertNotIn("column_plates", tabs["BG", "a"])                                        # onto a member: welds only
+        self.assertTrue(all(any("flanges welded full penetration" in f for f in tabs[k]["flags"]) for k in (("BY", "a"), ("BX", "a"), ("BG", "a"))))
+        self.assertIn("beam into a member (detail M", tabs["BG", "a"]["flags"][-1])
+        self.assertEqual(self.reasons.get("moment mark tied to no single beam end"), 1)
+        self.assertTrue(any(q.startswith("moment connections: 3 beam ends") for q in self.questions))
+        b = self.build(plan)
+        kinds = [p["kind"] for p in b.plates]
+        self.assertEqual((kinds.count("continuity plates"), kinds.count("flange plates")), (4, 1))
+        self.assertFalse(any("penetration" in w["kind"] for w in b.welds))                        # the weld list stays fillets
+
+    def test_a_column_marked_on_both_axes_takes_one_set_of_plates(self):
+        same = members(braces=False, bx="W18X55")                                                 # both beams the same depth
+        plan = self.run_plan(same, web_tab=WEB, moment_ends=dict(MOMENT, marks=[[1, 0, 20], [0, 1, 20]]))
+        tabs = {(t["member"], t["end"]): t for t in plan["tabs"]}
+        self.assertNotIn("column_plates", tabs["BX", "a"])                                        # the flange end was placed first
+        self.assertTrue(any("stand in" in f for f in tabs["BX", "a"]["flags"]))
+        kinds = [p["kind"] for p in self.build(plan).plates]
+        self.assertEqual((kinds.count("continuity plates"), kinds.count("flange plates")), (4, 0))                 # 4 plates, not 8
+
+    def test_stiffeners_beside_continuity_plates_within_the_printed_gap(self):
+        run = lambda gap: {(t["member"], t["end"]): t for t in self.run_plan(
+            members(braces=False), web_tab=WEB, moment_ends=dict(MOMENT, marks=[[0, 1, 20]], perp_gap_in=gap))["tabs"]}
+        self.assertEqual(run(4)["BX", "a"]["column_plates"]["z_in"], [-4.75])                     # plate edge to plate face: 1.7 in at the top, 6.1 in below
+        self.assertEqual(self.reasons.get("web end beside continuity plates: stiffeners within the printed gap not placed"), 1)
+        self.assertNotIn("column_plates", run(7)["BX", "a"])
+        self.assertEqual(run(None)["BX", "a"]["column_plates"]["z_in"], [4.75, -4.75])            # no printed gap: untouched
+
+
+class Tie(unittest.TestCase):
+    """A plan mark and the beam end it sits on."""
+    BEAMS = [M("A", "beam", "W14X22", [0, 0, 10], [20, 0, 10]), M("B", "beam", "W14X22", [0, 0, 10], [-20, 0, 10]),   # two ends at one point
+             M("C", "beam", "W14X22", [0.9, -10, 10], [0.9, 10, 10])]                                                 # crossing 0.9 ft along A
+
+    def test_the_mark_lies_on_the_beam_ahead_of_its_end(self):
+        at = lambda x, y, z=10: conn_plan.ends_at(self.BEAMS, x, y, z)
+        self.assertEqual(at(0.9, 0), [("A", "a")])                                                # not B (behind its end), not C (mid-span)
+        self.assertEqual(at(-1.2, 0.1), [("B", "a")])
+        self.assertEqual((at(0.9, 0.5), at(0.9, 0, 20), at(3, 0)), ([], [], []))                  # off the line, another level, out of reach
+        twin = self.BEAMS + [M("A2", "beam", "W14X22", [0, 0.1, 10], [20, 0.1, 10])]
+        self.assertEqual(len(conn_plan.ends_at(twin, 0.9, 0.05, 10)), 2)                          # two candidates: listed, not picked
 
 
 DIMS = {"W12X65": {"type": "W", "d": 12.1, "bf": 12.0, "tw": 0.39, "tf": 0.605}, "W14X22": {"type": "W", "d": 13.7, "bf": 5.0, "tw": 0.23, "tf": 0.335}}
