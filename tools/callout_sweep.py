@@ -31,11 +31,11 @@ def seg_dist(px, py, a, b):
 
 def main(sd):
     conf = json.load(open(os.path.join(sd, "config.json")))
-    cfg = conf["end_tags"]
+    cfg = conf.get("end_tags") or {"pages": {p: [v["level"]] for p, v in conf["plans"].items()}}   # no end force tags on this set
     views, split = ET.load_views(sd), cfg.get("view_split_y", {})
     M = json.load(open(os.path.join(sd, "data", "model_members.json")))
-    orphans = json.load(open(os.path.join(sd, "data", "end_tags_orphans.json")))
-    T = json.load(open(os.path.join(sd, "data", "end_tags.json")))
+    J = lambda n, none: json.load(open(os.path.join(sd, "data", n))) if os.path.exists(os.path.join(sd, "data", n)) else none
+    orphans, T = J("end_tags_orphans.json", []), J("end_tags.json", {})
     out = {}
     for p, levels in cfg["pages"].items():
         p = int(p)

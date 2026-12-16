@@ -153,6 +153,29 @@ class TwoSheets(unittest.TestCase):
         self.assertEqual([joists.member_mesh(dict(beam, size=s)) for s in ("W21X44", None, "HSS6X6X1/4")], [None, None, None])
 
 
+class GridLines(unittest.TestCase):
+    def test_a_line_broken_mid_span_is_one_joist(self):
+        bays = [("h", 100.0, 0, 200), ("h", 100.0, 205, 400), ("h", 120.0, 0, 200), ("h", 120.0, 205, 400)]
+        self.assertEqual(sorted(joists.joined(bays + [("h", 110.0, 0, 80), ("h", 110.0, 85, 200), ("h", 110.0, 205, 400)], 15, 10, 450)),
+                         sorted(bays + [("h", 110.0, 0, 200), ("h", 110.0, 205, 400)]))             # joined where the neighbours run through; not at their support
+        wall = [("h", 111.0, 0, 3000)]                                                             # a line longer than a joist proves nothing
+        self.assertEqual(len(joists.joined(wall + [("h", 110.0, 0, 200), ("h", 110.0, 205, 400)], 15, 10, 450)), 3)
+        far = [("h", 100.0, 0, 200), ("h", 100.0, 205, 400), ("h", 120.0, 0, 200), ("h", 120.0, 205, 400), ("h", 140.0, 0, 200), ("h", 140.0, 205, 400), ("h", 600.0, 100, 300)]
+        self.assertEqual(len(joists.joined(far, 15, 10, 450)), 7)                                  # a line far off the spacing is not "beside"
+
+
+class Crossing(unittest.TestCase):
+    def test_a_line_that_crosses_joists_is_not_a_joist(self):
+        row = lambda i, axis, f, lo, hi: {"id": i, "page": 1, "_line": (axis, f, lo, hi)}
+        joists_ = [row(f"j{i}", "h", 100 + 20 * i, 0, 200) for i in range(8)]                      # eight joists, 20 pt apart
+        rows = joists_ + [row("edge", "v", 50, 105, 175), row("edge2", "v", 52, 105, 175),         # an opening outline across four of them
+                          row("zone", "v", 150, 60, 300),                                           # a line longer than the joists, across all eight
+                          row("stub", "v", 210, 100, 240)]                                          # beyond their ends: crosses nothing
+        gone = joists.crossing(rows, {1: 5})
+        self.assertEqual(sorted(j["id"] for j in gone), ["edge", "edge2", "zone"])
+        self.assertEqual([j["id"] for j in rows], [f"j{i}" for i in range(8)] + ["stub"])
+
+
 class Girders(unittest.TestCase):
     def test_one_per_label_only_when_configured(self):
         kw = dict(segments=[[0.84, 20, 100, 220, 100]], lines=[label("RG6", 100, 95), label("44G8N8.5K", 100, 215)])

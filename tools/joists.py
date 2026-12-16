@@ -6,8 +6,11 @@ Sources (config.json "joists"):
             +-0.05 pt), "ticks": true (the line carries two or more tick marks: panel points drawn on the joist),
             "axis": "h" | "v" (optional), "min_pt": 30 (set it above the sheet's grid-line dash: a dash that crosses two
             ticks reads as a short joist), "max_ft": 120 (a longer line is a wall, joint or zone line, listed, not
-            counted), "skip_ledger": true (a line a frozen ledger row sits on is a beam)}]
-            drawn joist lines, one piece per bay; a ticked line runs on through the short end pieces that touch it, as
+            counted), "skip_ledger": true (a line that a frozen ledger row covers is a beam; a row further along the
+            same line, a girder on a grid line, leaves a joist on that line counted)}]
+            drawn joist lines, one piece per bay; a line broken mid-span (a short gap that the joist beside it runs
+            through) is one joist (joined); a line that two or more longer joists cross is an opening outline or a
+            framing line, listed, not counted (crossing); a ticked line runs on through the short end pieces that touch it, as
             far as the middle of the gap to the next joist on its line (the support they share); an end with no next
             joist runs on no further than the other end did.
   "readers": true (default) rows of the frozen ledgers that the region readers removed with a joist designation in their
@@ -58,6 +61,8 @@ import elevations  # noqa: E402
 LABEL = r"^(\d+CJ\d+[A-Z]?|J-?\d+[A-Z]?|\d+(?:KCS|K|DLH|LH)\d+[A-Z]?)\b"
 GIRDER = r"^(\d+G\d+N[\d.]+K?)\b"
 W_TOL, ON_PT, TICK, END_PT, MIN_FT, MAX_FT, TYP_PT = 0.05, 8.0, (2.0, 9.5), 30.0, 5.0, 120.0, 45.0
+BREAK_FT, CLEAR_FT = 4.0, 3.0                      # a break in a joist line: this short, and this far inside the joist beside it
+CROSS_FT = 2.0                                     # a crossing counts when it is this far inside both lines
 LAP_FT = 2.0                                       # two joists on one line meet at a support: more overlap is one joist
 
 
@@ -120,7 +125,8 @@ class Set:
 
     def ledger_lines(self, p):
         path = os.path.join(self.sd, "data", f"frozen_p{p:02d}.csv")
-        return [(r["orient"], float(r["line_pt"])) for r in csv.DictReader(open(path)) if r["line_pt"]] if os.path.exists(path) else []
+        ends = lambda r: tuple(map(float, r["ends"].split(".."))) if r["ends"] else (-1e9, 1e9)
+        return [(r["orient"], float(r["line_pt"]), *ends(r)) for r in csv.DictReader(open(path)) if r["line_pt"]] if os.path.exists(path) else []
 
 
 def reach(pieces, at, limit, up):
@@ -208,14 +214,14 @@ def from_lines(S):
             data, k = S.page(p), S.conf["plans"][str(p)]["ft_per_pt"]
             labels = S.labels(p, data)[0]
             ledger = S.ledger_lines(p) if spec.get("skip_ledger") else []
-            for axis, f, lo, hi in drawn_lines(data, spec):
+            for axis, f, lo, hi in joined(list(drawn_lines(data, spec)), BREAK_FT / k, CLEAR_FT / k, spec.get("max_ft", MAX_FT) / k):
                 mid = (lo + hi) / 2
                 x, y = (mid, f) if axis == "h" else (f, mid)
                 v = S.view_at(p, x, y)
                 if not v or (spec.get("views") and str(v.get("view") or "") not in spec["views"]):
                     continue
-                X, Y = S.ft(v, x, y)
-                if not owns(v, X, Y) or any(o == axis and abs(lp - f) < 0.8 for o, lp in ledger):
+                X, Y = S.ft(v, x, y)                                                # a ledger row on most of this line is a beam; one further along it is not
+                if not owns(v, X, Y) or any(o == axis and abs(lp - f) < 0.8 and min(hi, b) - max(lo, a) > 0.5 * (hi - lo) for o, lp, a, b in ledger):
                     continue
                 if (hi - lo) * k > spec.get("max_ft", MAX_FT):
                     skipped.append({"id": f"line p{p} {axis} at {f:.1f} pt", "page": p, "why": f"a line of {(hi - lo) * k:.0f} ft: over max_ft, not a joist"})
@@ -226,7 +232,68 @@ def from_lines(S):
                             "level": S.level(p, v), "X_ft": round(X, 1), "Y_ft": round(Y, 1), "axis": axis, "source": "lines",
                             "_line": (axis, f, lo, hi), **({"flag": flag} if flag else {})})
                 count[p] += 1                                                      # one run of ids per page: a page may be in two specs
+    for j in crossing(out, {p: CROSS_FT / S.conf["plans"][str(p)]["ft_per_pt"] for p in {j["page"] for j in out}}):
+        skipped.append({"id": j["id"], "page": j["page"], "why": "crosses two or more longer joists: an opening outline or a framing line, not a joist"})
     return out, skipped
+
+
+def crossing(rows, inside):
+    """Joists do not cross joists, so of two lines that cross one is not a joist. First every line that two or more
+    joists at least as long cross (well inside both): the outline of an opening, a member framed between the joists.
+    Then, while a line still crosses two or more, the one that crosses the most: a zone or bracing line running across a
+    bay of joists. Removed from rows and returned. inside: {page: margin in pt}."""
+    length = lambda j: j["_line"][3] - j["_line"][2]
+    cross = collections.defaultdict(set)                                           # id(row) -> the rows it crosses
+    by = collections.defaultdict(list)
+    for j in rows:
+        by[(j["page"], j["_line"][0])].append(j)
+    for (p, axis), group in by.items():
+        if axis == "h":
+            for j in group:
+                _, f, lo, hi = j["_line"]
+                for o in by.get((p, "v"), ()):
+                    if lo + inside[p] < o["_line"][1] < hi - inside[p] and o["_line"][2] + inside[p] < f < o["_line"][3] - inside[p]:
+                        cross[id(j)].add(id(o))
+                        cross[id(o)].add(id(j))
+    row = {id(j): j for j in rows}
+    gone = {k for k, c in cross.items() if sum(1 for o in c if length(row[o]) >= length(row[k])) >= 2}
+    while True:
+        left = {k: len(c - gone) for k, c in cross.items() if k not in gone}
+        k = max(left, key=lambda k: (left[k], -length(row[k])), default=None)
+        if k is None or left[k] < 2:
+            break
+        gone.add(k)
+    out = [j for j in rows if id(j) in gone]                                       # in row order: a set of ids has none
+    rows[:] = [j for j in rows if id(j) not in gone]
+    return out
+
+
+def joined(lines, gap, clear, longest):
+    """Two pieces on one line a short gap apart are one joist when the joist beside them runs on through that gap: there is
+    no support there, the line is only broken (by a symbol or a crossing line). A line longer than a joist beside them
+    (a wall or zone line) proves nothing. [(axis, f, lo, hi)], sheet pt."""
+    by = collections.defaultdict(list)
+    for axis, f, lo, hi in lines:
+        by[(axis, f)].append([lo, hi])
+    out, typ = [], {}
+    for axis in "hv":                                                              # the usual distance between joist lines
+        at = sorted(g for a, g in by if a == axis)
+        gaps = sorted(b - a for a, b in zip(at, at[1:]))
+        typ[axis] = gaps[len(gaps) // 2] if gaps else 0.0
+    for (axis, f), pieces in by.items():
+        pieces.sort()
+        others = sorted((g for a, g in by if a == axis and g != f and abs(g - f) <= 2.5 * typ[axis]), key=lambda g: abs(g - f))
+        beside = [next((g for g in others if side * (g - f) > 0), None) for side in (1, -1)]      # the nearest line on each side
+        runs = [q for g in beside if g is not None for q in by[(axis, g)] if q[1] - q[0] <= longest]
+        kept = [pieces[0]]
+        for lo, hi in pieces[1:]:
+            g0, g1 = kept[-1][1], lo
+            if -1 <= g1 - g0 <= gap and any(c + clear < g0 and g1 < d - clear for c, d in runs):
+                kept[-1][1] = max(kept[-1][1], hi)
+            else:
+                kept.append([lo, hi])
+        out += [(axis, f, lo, hi) for lo, hi in kept]
+    return out
 
 
 def from_readers(S, have):

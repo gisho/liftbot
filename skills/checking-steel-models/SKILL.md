@@ -27,6 +27,8 @@ Each check asks one question in a different way from how the model was built, an
 | One connection per end | Does every supported beam end have exactly one connection, or a recorded reason (non-scheduled shape, guard rail, unsized)? | 0 ends with two; reasons listed |
 | Brace ends in gussets | Is every frame brace end in exactly one gusset joint? | 0 loose, 0 twice |
 | Brace trims | Is any brace drawn cut back to the display trim limit, and is any gusset several times the typical weight? | 0 at the limit (`tools/conn_check.py`); the heaviest gussets explained |
+| Gate | Has every check count and flag group a written reason at its present count (`tools/gate.py`)? | No reopened group; open groups listed in the report with what was and was not looked at |
+| Replay | After a tool change, do the set's files still come out of its script steps (`tools/regress.py`)? | Every replayed file identical, or the stale step re-run and the difference reported |
 | Connection pass gate | Did placing connections change the member or support files? | Byte-identical |
 | Tag assignment | Do sampled ends carry the tag printed beside them? (`tools/tag_check.py` renders a dozen) | Each mismatch named; force-driven counts called unchecked until done |
 | Piece overlaps | Do plates of different parents overlap (two plates at one brace node, a stiffener where a beam frames in)? | Counted by kind pair (`tools/conn_check.py`); each remaining class explained |
@@ -80,6 +82,9 @@ Each check asks one question in a different way from how the model was built, an
 | Joists on one area about double the count next to it | Each joist drawn as two overlapping strokes, counted per stroke |
 | More joists than joist labels on sheets either side of a match line | Joists drawn on both sheets counted on both |
 | A row of joist ends on no member a few feet either side of a sheet edge, the two pieces overlapping | One joist crossing the match line, drawn on both sheets and counted twice with two wrong lengths |
+| Pairs of joists end to end in one bay (21 ft and 33 ft in a 55 ft bay), the ends where they meet on no member | One joist whose line is broken by a symbol or a crossing line: counted twice |
+| Rows of short joists with both ends on no member, at right angles to the joists round them | The outline of an opening or pop-up, or a framing line inside it, read as joists |
+| Fewer joists on a wall line than the misc takeoff's seat angles there | Joists on column grid lines dropped by the ledger-row filter |
 | A brace in the viewer stops near mid-length although its ends are on members in the model file | The viewer draws the trimmed copy: the gusset rule found nothing for the brace to clear (a column joint above the base taken as a base), so the trim ran to its limit; the gusset there is oversized too |
 | Joists in the viewer end in the open along whole grid lines, yet `off_support` is near zero | The supports are joist girders in the frame with no rolled section to draw; the viewer and IFC draw them as two chords from the model |
 | Most joist ends stop a few feet short of their girders, or run a few feet past them | The end pieces of the drawn line were not followed to the support, or the next bay's pieces were added; the drawn length is wrong by the same amount |

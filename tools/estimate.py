@@ -17,7 +17,7 @@ Reads data/model_members.json, data/not_counted.json, data/joists.json and data/
 "misc_add": 0.20 (share of frame tonnage for misc not taken off), "misc_add_on": false (default: the allowance is
 not added; a 0/1 cell on Assumptions turns it on), "assumptions": [[name, value, unit, basis]],
 "questions": [str]}. Writes out/<name>_estimate.xlsx (formulas; recalc with tools/recalc39.py) and prints the Python
-totals the formulas must reproduce.
+totals the formulas must reproduce (also written to check/estimate.json).
 usage: python3 tools/estimate.py <set_dir>
 """
 import collections
@@ -334,6 +334,11 @@ def main(sd):
           f"total {frame * (1 + assume[0][1] * on) + conn + mx:.1f} t | unsized {len(uns)} "
           f"({sum(math.dist(m['p0'], m['p1']) for m in uns):.0f} ft) | sized, not weighed {sum(n for n, _, _ in unw.values())} "
           f"{dict((k, v[0]) for k, v in unw.items())} | joists {len(joists)} | not counted {len(nc)} | questions {len(qrows)}")
+    os.makedirs(os.path.join(sd, "check"), exist_ok=True)                 # the totals as data: tools/regress.py and tools/gate.py compare them
+    json.dump({"frame_t": round(frame, 2), "connections_t": round(conn, 2), "misc_t": round(mx, 2), "misc_add_on": bool(on),
+               "total_t": round(frame * (1 + assume[0][1] * on) + conn + mx, 2), "unsized": len(uns),
+               "sized_not_weighed": sum(n for n, _, _ in unw.values()), "joists": len(joists), "not_counted": len(nc), "questions": len(qrows)},
+              open(os.path.join(sd, "check", "estimate.json"), "w"), indent=1)
     return tot
 
 
