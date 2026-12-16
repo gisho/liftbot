@@ -87,6 +87,7 @@ Each check asks one question in a different way from how the model was built, an
 | A ring of framing where each member is on another and none reaches a column | A corner where beam ends meet with nothing under it, a cantilever the reading did not mark, or framing whose posts or walls are not in the model: open one joint on the drawing before calling it |
 | Every member reached from the bases, yet a knocked-out column changes nothing in the check | The check walks adjacency: two beams on each other reach each other. Work up from the bases instead, and accept an overhang only on the reader's mark |
 | Many beam ends recorded on the beam beside them at a column line | The column tops out under the beam, more than the tolerance below top of steel: the end sits on the column |
+| A whole roof or platform whose members only hold each other in the load path review, with no column under it in the model | Its posts are marked on the plans (post above / below) and are not in the column schedule, so no reader listed them |
 | Pairs of joists end to end in one bay (21 ft and 33 ft in a 55 ft bay), the ends where they meet on no member | One joist whose line is broken by a symbol or a crossing line: counted twice |
 | Rows of short joists with both ends on no member, at right angles to the joists round them | The outline of an opening or pop-up, or a framing line inside it, read as joists |
 | Fewer joists on a wall line than the misc takeoff's seat angles there | Joists on column grid lines dropped by the ledger-row filter |

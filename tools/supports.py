@@ -3,7 +3,7 @@ to be free; then a walk from the column bases finds members the frame never reac
 
 Nearest support wins (a column within COL_TOL of the end beats a crossing member). A collinear neighbour is a
 continuation, not a support. Columns stack by position. A stack starts on a base, on steel (a frame member runs under its
-bottom: recorded as its support) or on neither (up in the framing with nothing under it and no base plate or rods in
+bottom, or ends under it when the stack is up in the framing: recorded as its support) or on neither (up in the framing with nothing under it and no base plate or rods in
 skel/columns.json: listed as unreached); only a stack on a base is a starting point of the load path.
 Columns, frame braces and elevation-only members carry true z, so on a level with planes (skel/levels.json, see
 tools/elevations.py) an end meets columns at its plane z first, then at nominal (within elevations.COL_WINDOW), and
@@ -136,15 +136,22 @@ def main():
             adj[lo["name"]].add(hi["name"])
             adj[hi["name"]].add(lo["name"])
         low = stack[0]
-        # Where a stack starts. On steel: a frame member runs on under its bottom (one that only ends there frames into
-        # the column). On a base: every other stack the reading calls a base. On neither: up in the framing, nothing
-        # under it, and the column reading gives it no base plate or rods (a post fixed to the side of a member, or to
-        # steel the model does not hold).
-        under = [b for b in beams if 0.75 <= project(b, low["p0"])[0] * math.dist(b["p0"][:2], b["p1"][:2]) <= math.dist(b["p0"][:2], b["p1"][:2]) - 0.75]
+        # Where a stack starts. On steel: a frame member runs on under its bottom; up in the framing a member that ends
+        # there at or below its foot holds it too (a post on a frame corner or on the tip of a stub; a rail that frames
+        # into a post above its foot does not), while at the foot of a column on its
+        # base a member that only ends there frames into the column. On a base: every other stack the reading calls a
+        # base. On neither: up in the framing, nothing under it, and the column reading gives it no base plate or rods
+        # (a post fixed to the side of a member, or to steel the model does not hold).
+        up = low["p0"][2] >= floor
+
+        def carries(b):                                             # runs on under the foot, or ends under it from below
+            t, L = project(b, low["p0"])[0], math.dist(b["p0"][:2], b["p1"][:2])
+            return 0.75 <= t * L <= L - 0.75 or (up and at(b, min(max(t, 0), 1))[2] <= low["p0"][2] + 0.25)
+        under = [b for b in beams if carries(b)]
         s = find_support(low, low["p0"], [], under, b_tol=0.75, z_tol=1.5)
         s = s if s and s[2] == "member" else None
         based = "base" in " ".join(low["flags"]) or low["p0"][2] < 20
-        if not s and based and not (low["p0"][2] >= floor and given.get(key) is False):
+        if not s and based and not (up and given.get(key) is False):
             roots.append(low["name"])
             continue
         out[low["name"]] = {"a": {"support": s[1]["name"] if s else None, "kind": s[2] if s else "free"}}

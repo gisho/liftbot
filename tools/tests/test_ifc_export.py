@@ -248,6 +248,23 @@ class MiscExportTests(unittest.TestCase):
             v = ifcopenshell.util.shape.get_vertices(shape.geometry)
             self.assertAlmostEqual(float(v[:, 2].max() - v[:, 2].min()), 24 * 0.0254, 3)
 
+    def test_a_size_with_no_rolled_section_is_drawn_as_the_stand_in_the_set_names(self):
+        brace = dict(MEMBERS[3], name="K9", size="BRB-1")
+        with tempfile.TemporaryDirectory() as sd:
+            os.makedirs(os.path.join(sd, "data"))
+            json.dump(MEMBERS[:2] + [brace], open(os.path.join(sd, "data", "model_members.json"), "w"))
+            f = ifcopenshell.open(ifc_export.export(sd, os.path.join(sd, "a.ifc"), SHAPES))
+            self.assertIsNone(next(e for e in f.by_type("IfcMember") if e.Name == "K9").Representation)          # no map: no body, as before
+            json.dump({"draw_as": {"BRB-1": "HSS6X6X3/8"}}, open(os.path.join(sd, "config.json"), "w"))
+            f = ifcopenshell.open(ifc_export.export(sd, os.path.join(sd, "b.ifc"), SHAPES))
+            logger = ifcopenshell.validate.json_logger()
+            ifcopenshell.validate.validate(f, logger, express_rules=True)
+            self.assertEqual(logger.statements, [])
+            k = next(e for e in f.by_type("IfcMember") if e.Name == "K9")
+            ps = ifcopenshell.util.element.get_pset(k, "SteelTakeoff")
+            self.assertEqual((k.Description, ps["size"], ps["body"], k.Representation is not None),
+                             ("BRB-1", "BRB-1", "drawn as HSS6X6X3/8 for display: its own section is not a rolled shape", True))
+
     def test_a_frame_member_sized_as_a_joist_girder_takes_two_chords_as_its_body(self):
         girder = dict(MEMBERS[0], name="G1", kind="beam", size="44G8N8.5K", p0=[0, 0, 20], p1=[0, 30, 20])
         with tempfile.TemporaryDirectory() as sd:

@@ -22,6 +22,9 @@ Joists (tools/joists.py, when data/joist_meshes.json exists): one IfcBeam JOIST 
 chords as an IfcPolygonalFaceSet, in its level's storey; the Pset gives designation, kind, depth, drawn length, seat.
 A frame member whose size is a joist or joist girder designation (no rolled section) keeps its member entity and takes
 the same two chords as its body (joists.member_mesh), PredefinedType JOIST.
+A size with no rolled section that the set's config.json maps in "draw_as" ({"BRB-1": "HSS8X8X1/2"}: a brace sold by its
+maker, shown at its largest casing) is drawn as that section: Description and size keep the set's own mark, and the Pset
+says the body is for display. tools/steel_viewer.py reads the same map.
 Storeys: one per model level at its lowest frame member end; members without a level go to a "Frame" storey; connection
 pieces go to their member's storey; misc members go to their level's storey when the frame has it, else to "Frame";
 misc mesh pieces carry no level and go to "Frame".
@@ -167,6 +170,8 @@ def export(set_dir, out=None, shapes=None):
                                            [f.createIfcIndexedPolygonalFace([i + 1 for i in g]) for g in r["faces"]], None)
 
     contained, no_body, cache = defaultdict(list), Counter(), {}
+    cfg = os.path.join(set_dir, "config.json")                  # "draw_as": {size: rolled size} for sizes with no rolled section
+    draw = (json.load(open(cfg)).get("draw_as") or {}) if os.path.exists(cfg) else {}
     elev = {}
     for m in members:
         lv = m.get("level") or "Frame"
@@ -177,7 +182,7 @@ def export(set_dir, out=None, shapes=None):
     for m in members:
         p0, p1 = [c * FT for c in m["p0"]], [c * FT for c in m["p1"]]
         L = math.dist(p0, p1)
-        size = build3d.norm(m["size"]) if m.get("size") else None
+        size = build3d.norm(draw.get(m["size"], m["size"])) if m.get("size") else None       # the section drawn: the set's stand-in, else its own
         sec, pl = shapes.get(size) if size else None, m.get("plate")
         rep, why = None, ("zero length" if L < 1e-6 else "unsized" if not size else "size not in the AISC table" if not (sec or pl) else None)
         chords = joists.member_mesh(m) if why == "size not in the AISC table" and m["kind"] == "beam" and not m.get("misc") else None
@@ -228,7 +233,8 @@ def export(set_dir, out=None, shapes=None):
                      "sheet": src.get("sheet"), "source_id": src.get("id"), "callout": src.get("callout"),
                      "web": m.get("web"), "roll": m.get("roll"), "cope": json.dumps(m["cope"]) if m.get("cope") else None,
                      "length_ft": round(L / FT, 3), "flags": "; ".join(m.get("flags") or []), "no_body": why,
-                     "body": "two chords for display: counted, not weighed" if chords else None,
+                     "body": "two chords for display: counted, not weighed" if chords else
+                             f"drawn as {draw[m['size']]} for display: its own section is not a rolled shape" if m.get("size") in draw else None,
                      "category": m.get("category"), "part": m.get("part"), "supply": m.get("supply"), "design": m.get("design"),
                      "basis": m.get("basis"), "source": m.get("source"), "weight_lb": m.get("weight_lb"),
                      "plate": json.dumps(pl) if pl else None})

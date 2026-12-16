@@ -39,9 +39,11 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
     if mirror:
         members = [dict(m, p0=[m["p0"][0], -m["p0"][1], m["p0"][2]], p1=[m["p1"][0], -m["p1"][1], m["p1"][2]]) for m in members]
     shapes = build3d.load_shapes()
+    cfg = os.path.join(set_dir, "config.json")                    # "draw_as": {size: rolled size}, as tools/ifc_export.py reads it
+    stand_in = (json.load(open(cfg)).get("draw_as") or {}) if os.path.exists(cfg) else {}
     records, skipped = [], []
     for m in members:
-        size = draw_as(m["size"]) if m["size"] else None
+        size = draw_as(stand_in.get(m["size"], m["size"])) if m["size"] else None
         if not size or build3d.norm(size) not in shapes:
             chords = joists.member_mesh(m)                           # a joist girder in the frame: on "joists", the app weighs "frame"
             if chords:
