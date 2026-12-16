@@ -19,6 +19,12 @@ conn_plan.json:
  weld_basis, stiffener_t_in, stiffener_flags, brace_bolts, bolt_d_in (bolts per brace end, counted)}; base_plates {anchors:
  {n, d_in, embed_in, edge_in, basis}, weld_in, weld_L_in, weld_basis (column to base plate)}; splice flange
  plates {rows, gage_in, bolt_d_in}. Bolts draw as bars through every ply, welds as fillet beads on the "welds" layer.
+ Printed detail (tools/conn_plan.py fills these from the set's config): tabs {reach_in (the tab starts this far behind the
+ beam end: an extended plate from a column web to its flange tips), column_plates {kind, into "web"|"flange", t_in, w_in,
+ L_in, z_in [heights from the beam's mid-depth], flags} (plates between the support column's flanges: on the beam's side of
+ the web, or both sides for a beam into the flange)}; joints braces [{t_in (that brace's plate), min_edges_in [on the beam
+ or base plate, on the column] (a shorter built edge is flagged)}]; base_plates {axis (N along it), bolts {n, d_in},
+ support + stiffener_t_in + stiffener_flags (a fitted pair in that beam under the post)}.
 Frame: feet, X/Y plan, Z up (as model_members.json). Plates are estimating geometry, not a connection design.
 usage: python3 tools/connections.py <set_dir>
 """
@@ -145,7 +151,8 @@ class Builder:
             side = unit(cross(up, ax))
             sup = self.by.get(t["support"])
             back = self.face_offset(sup, ax) if sup else 0.0       # support face from the work point, inches
-            self.trim.setdefault(m["name"], {})[t["end"]] = (back + gap) / 12
+            reach = t.get("reach_in", 0.0)                         # an extended tab: from the face to the column flange tips
+            self.trim.setdefault(m["name"], {})[t["end"]] = (back + reach + gap) / 12
             if sup and sup["kind"] != "column":                     # flush tops into a girder web: cope the flanges (display)
                 gs = self.sec(sup["size"])
                 if gs:
@@ -166,7 +173,7 @@ class Builder:
             for li in range(lines):
                 for r in range(rows):
                     z = (r - (rows - 1) / 2) * pitch / 12
-                    c = add(add(add(p, mul(ax, (back + from_face + li * pitch) / 12)), [0, 0, -s["d"] / 2 / 12 + z]),
+                    c = add(add(add(p, mul(ax, (back + reach + from_face + li * pitch) / 12)), [0, 0, -s["d"] / 2 / 12 + z]),
                             mul(side, t["t_in"] / 2 / 12))
                     self.bolt(f"bolt tab {m['name']} {t['end']} {li}-{r}", c, side, s["tw"] + t["t_in"], t["bolt_d_in"])
             if t.get("weld_in"):                                     # tab to support: fillet both sides of the tab
@@ -174,6 +181,15 @@ class Builder:
                 for off, sgn in ((s["tw"] / 2 + t["t_in"], 1), (s["tw"] / 2, -1)):
                     self.weld(f"weld tab {m['name']} {t['end']} {'o' if sgn > 0 else 'i'}", "tab to support", t["weld_in"],
                               t["L_in"], t.get("weld_basis", ""), (add(bot, mul(side, off / 12)), [0, 0, 1.0], ax, mul(side, sgn)))
+            cp, cs = t.get("column_plates"), self.sec(sup["size"]) if sup else None
+            if cp and cs:                                            # plates between the column flanges at this beam end
+                web = cp.get("into") == "web"                        # beam into the web: its side only; into a flange: both sides
+                across, depth = (ax, side) if web else (side, ax)
+                for i, (z, k) in enumerate((z, k) for z in cp["z_in"] for k in ((1,) if web else (1, -1))):
+                    c = add([sup["p0"][0], sup["p0"][1], p[2] + (z - s["d"] / 2) / 12], mul(across, k * (cs["tw"] / 2 + cp["w_in"] / 2) / 12))
+                    self.record(f"{cp['kind'].rstrip('s')} {m['name']} {t['end']} {i}", cp["kind"], m["name"], t["end"], cp["t_in"],
+                                cp["w_in"] * cp["L_in"], {"w_in": cp["w_in"], "L_in": cp["L_in"]}, cp.get("flags", []),
+                                box(c, depth, across, up, cp["L_in"], cp["w_in"], cp["t_in"]))
 
     def face_offset(self, sup, ax):
         """Inches from a support's centreline to its face, along the beam axis ax (horizontal)."""
@@ -196,7 +212,7 @@ class Builder:
             p0, q0 = self.end_point(first, j["braces"][0]["end"])
             e = unit([q0[0] - p0[0], q0[1] - p0[1], 0.0])          # frame axis: horizontal, toward the first brace
             up = [0.0, 0.0, 1.0]
-            pts, trims, flags, meta = [], [], list(j.get("flags", [])), {}
+            pts, trims, flags, meta, thick, least = [], [], list(j.get("flags", [])), {}, {}, {}
             for b in j["braces"]:
                 key = (b["member"], b["end"])
                 assert key not in seen, f"brace end {key} in two joints"
@@ -230,6 +246,9 @@ class Builder:
                 vert = 1 if uz >= 0 else -1                           # plate above or below the beam flange
                 pts += [(sgn * x, z, vert) for x, z in poly]
                 meta[(sgn if col else 0, vert)] = (z_fl if flange else None, sgn * x_face if x_face is not None else None)   # plate points lie on side sgn
+                thick[(sgn if col else 0, vert)] = max(thick.get((sgn if col else 0, vert), 0), b.get("t_in", j["t_in"]))
+                if b.get("min_edges_in"):                            # printed minimum weld lengths: on the beam or base plate, on the column
+                    least[(sgn if col else 0, vert)] = b["min_edges_in"]
                 if j.get("brace_weld_in"):                           # HSS slotted over the gusset: four fillets along the lap
                     self.weld(f"weld brace {m['name']} {b['end']}", "brace to gusset", j["brace_weld_in"], 4 * j["lap_in"],
                               j.get("weld_basis", ""))
@@ -251,32 +270,36 @@ class Builder:
                     continue
                 pts3 = [add(wp, add(mul(e, x), mul(up, z))) for x, z in hull]
                 gname = f"gusset {j['id']}{'' if not sd_ else ' +' if sd_ > 0 else ' -'}{' up' if vert > 0 else ' down'}"
-                self.record(gname, "gussets", j["braces"][0]["member"],
-                            j["braces"][0]["end"], j["t_in"], gg.area(hull) * 144,
-                            {"vertices_ft": [[round(c, 3) for c in p] for p in pts3], "braces": len(j["braces"])}, flags,
-                            slab(pts3, cross(e, up), j["t_in"]))
                 zf, xf = meta.get((sd_, vert), (None, None))
+                tp = thick.get((sd_, vert), j["t_in"])               # this plate's thickness: its brace's, else the joint's
+                on_f = [x for x, z in hull if zf is not None and abs(z - zf) < 1e-3]      # hull points on the flange line
+                on_c = [z for x, z in hull if xf is not None and abs(x - xf) < 1e-3]      # and on the column face
+                short = [f"{what} {(max(on) - min(on)) * 12 if len(on) >= 2 else 0:.1f} in (printed minimum {need:g})"
+                         for what, on, need in zip(("on the beam or base plate", "on the column"), (on_f, on_c), least.get((sd_, vert), ()))
+                         if need and (max(on) - min(on) if len(on) >= 2 else 0) * 12 < need - 0.5]
+                self.record(gname, "gussets", j["braces"][0]["member"],
+                            j["braces"][0]["end"], tp, gg.area(hull) * 144,
+                            {"vertices_ft": [[round(c, 3) for c in p] for p in pts3], "braces": len(j["braces"])},
+                            flags + ["gusset edge shorter than the printed minimum weld length, so the plate is larger than placed: "
+                                     + ", ".join(short)] if short else flags,
+                            slab(pts3, cross(e, up), tp))
                 n = unit(cross(e, up))
-                if j.get("weld_in") and zf is not None:              # gusset to beam flange or base plate, both faces
-                    on = [x for x, z in hull if abs(z - zf) < 1e-3]
-                    if len(on) >= 2:
-                        o = add(wp, add(mul(e, min(on)), mul(up, zf)))
-                        for k in (1, -1):
-                            self.weld(f"weld {gname} flange {k}", "gusset to flange", j["weld_in"], (max(on) - min(on)) * 12,
-                                      j.get("weld_basis", ""), (add(o, mul(n, k * j["t_in"] / 2 / 12)), e, mul(n, k), mul(up, vert)))
-                if j.get("weld_in") and xf is not None:              # gusset to column face, both faces
-                    on = [z for x, z in hull if abs(x - xf) < 1e-3]
-                    if len(on) >= 2:
-                        o = add(wp, add(mul(e, xf), mul(up, min(on))))
-                        away = 1 if sum(x for x, _ in hull) / len(hull) >= xf else -1
-                        for k in (1, -1):
-                            self.weld(f"weld {gname} column {k}", "gusset to column", j["weld_in"], (max(on) - min(on)) * 12,
-                                      j.get("weld_basis", ""), (add(o, mul(n, k * j["t_in"] / 2 / 12)), up, mul(n, k), mul(e, away)))
+                if j.get("weld_in") and len(on_f) >= 2:              # gusset to beam flange or base plate, both faces
+                    o = add(wp, add(mul(e, min(on_f)), mul(up, zf)))
+                    for k in (1, -1):
+                        self.weld(f"weld {gname} flange {k}", "gusset to flange", j["weld_in"], (max(on_f) - min(on_f)) * 12,
+                                  j.get("weld_basis", ""), (add(o, mul(n, k * tp / 2 / 12)), e, mul(n, k), mul(up, vert)))
+                if j.get("weld_in") and len(on_c) >= 2:              # gusset to column face, both faces
+                    o = add(wp, add(mul(e, xf), mul(up, min(on_c))))
+                    away = 1 if sum(x for x, _ in hull) / len(hull) >= xf else -1
+                    for k in (1, -1):
+                        self.weld(f"weld {gname} column {k}", "gusset to column", j["weld_in"], (max(on_c) - min(on_c)) * 12,
+                                  j.get("weld_basis", ""), (add(o, mul(n, k * tp / 2 / 12)), up, mul(n, k), mul(e, away)))
             if beam and not col and j.get("stiffener_t_in"):        # fitted pair at a work point on the beam span (not at a column)
                 self.stiffeners(beam, wp, j["stiffener_t_in"], j.get("stiffener_flags", []))
         return seen
 
-    def stiffeners(self, beam, wp, t_in, flags):
+    def stiffeners(self, beam, wp, t_in, flags, post=None):
         s = self.sec(beam["size"])
         if not s:
             return
@@ -287,19 +310,26 @@ class Builder:
         if key in self._stiff:
             return
         here = [beam["p0"][0] + bx[0] * tt, beam["p0"][1] + bx[1] * tt]
-        for t in self.plan.get("tabs", []):                    # a beam framing in here: its connection, not a stiffener (S730)
-            if t["support"] == beam["name"]:
-                m = self.by[t["member"]]
-                p = m["p0"] if t["end"] == "a" else m["p1"]
-                if math.dist(p[:2], here) < 0.75:
-                    return
-        self._stiff.add(key)
         ax = unit(bx)
         side = unit(cross([0, 0, 1.0], ax))
+        skip = set()
+        for t in self.plan.get("tabs", []):                    # a beam framing in here: its connection, not a stiffener
+            if t["support"] == beam["name"] or (post and t["support"] == post):
+                m = self.by[t["member"]]
+                p, q = self.end_point(m, t["end"])
+                if math.dist(p[:2], here) < 0.75 and (not post or abs(p[2] - wp[2]) < 1.0):
+                    if not post:
+                        return
+                    across = dot(unit([q[0] - p[0], q[1] - p[1], 0.0]), side)     # under a post: only the side the beam frames in on
+                    if abs(across) > 0.5:
+                        skip.add(1 if across > 0 else -1)
+        self._stiff.add(key)
         tos = beam["p0"][2] + (beam["p1"][2] - beam["p0"][2]) * tt
         c0 = [beam["p0"][0] + bx[0] * tt, beam["p0"][1] + bx[1] * tt, tos - s["d"] / 2 / 12]
         h, w = s["d"] - 2 * s["tf"], max(1.0, (s["bf"] - s["tw"]) / 2 - 0.25)
         for k in (1, -1):
+            if k in skip:
+                continue
             c = add(c0, mul(side, k * (s["tw"] / 2 + w / 2) / 12))
             self.record(f"stiffener {beam['name']} {tt:.2f} {k}", "stiffeners", beam["name"], "mid", t_in, w * h,
                         {"w_in": round(w, 2), "h_in": round(h, 2)}, flags, box(c, ax, side, [0, 0, 1.0], t_in, w, h))
@@ -317,6 +347,8 @@ class Builder:
             c = self.by[b["column"]]
             centre = add(c["p0"], [0, 0, -b["t_in"] / 2 / 12])
             u, v = ([1.0, 0, 0], [0, 1.0, 0]) if c.get("web") == "x" else ([0, 1.0, 0], [1.0, 0, 0])   # N runs along the column depth
+            if b.get("axis"):                                      # a bearing plate on a beam: on its top flange, N along the beam
+                u, v, centre = b["axis"], cross([0, 0, 1.0], b["axis"]), add(c["p0"], [0, 0, b["t_in"] / 2 / 12])
             self.record(f"base plate {c['name']}", "base plates", c["name"], "a", b["t_in"], b["N_in"] * b["B_in"],
                         {"N_in": b["N_in"], "B_in": b["B_in"]}, b.get("flags", []),
                         box(centre, u, v, [0, 0, 1.0], b["N_in"], b["B_in"], b["t_in"]))
@@ -333,6 +365,10 @@ class Builder:
                                      "basis": a.get("basis", "")})
             if b.get("weld_in") and b.get("weld_L_in"):            # column to base plate, all around: counted, not drawn
                 self.weld(f"weld base {c['name']}", "column to base plate", b["weld_in"], b["weld_L_in"], b.get("weld_basis", ""))
+            if b.get("bolts"):                                     # a bearing plate bolted to its beam: counted, not drawn
+                self.bolts.append({"name": f"bearing {c['name']}", "n": b["bolts"]["n"], "d_in": b["bolts"]["d_in"]})
+            if b.get("stiffener_t_in") and b.get("support") in self.by:   # fitted pair in the beam under the post
+                self.stiffeners(self.by[b["support"]], c["p0"], b["stiffener_t_in"], b.get("stiffener_flags", []), post=c["name"])
 
     def splices(self):
         for sp in self.plan.get("splices", []):

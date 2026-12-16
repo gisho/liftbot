@@ -23,6 +23,11 @@ class Sizes(unittest.TestCase):
         self.assertEqual(conn_plan.plate_dims("PL25x350x400", metric=True), (25 / 25.4, 350 / 25.4, 400 / 25.4))
         self.assertEqual(conn_plan.inch("15/16"), 0.9375)
 
+    def test_a_thickness_printed_without_a_plan_size(self):
+        self.assertEqual([conn_plan.plate_t(s) for s in ('PL 2-1/2" x 17" x VARIES', 'PL 2" A572 (plan size not printed)', "BASE PL 3/4")], [2.5, 2, 0.75])
+        self.assertEqual([conn_plan.plate_t(s) for s in ('PL 14" x 14"', 'PL 12"', "see detail", None)], [None] * 4)   # a plan size is not a thickness
+        self.assertAlmostEqual(conn_plan.plate_t("PL25 x 350 x VARIES", metric=True), 25 / 25.4)
+
     def test_anchor_text(self):
         self.assertEqual(conn_plan.anchors_of('4-3/4"Ø (STD)'), (4, 0.75))
         self.assertEqual(conn_plan.anchors_of('(8) 1-1/4"Ø'), (8, 1.25))
