@@ -7,7 +7,8 @@ force, so light ends are priced heavy (flagged).
 Places: a shear tab (code S1) at every beam end supported by a column or member; a gusset (code BR) at every brace
 work point that frames into a beam or column (connections.brace_joints), with the brace bolts counted; a base plate under
 every column stack that starts on a base (printed size from skel/columns.json, else the database's Column B plate for that
-shape), with its column weld; a closure cap on HSS column tops when config gives cap_t_in. Every supported end, stack
+shape), with its column weld and anchor rods; the same plate with no anchor rods under a stack that starts on a steel member
+(a bearing plate, flagged), and nothing under a stack that starts on neither (tools/supports.py); a closure cap on HSS column tops when config gives cap_t_in. Every supported end, stack
 bottom or brace joint with nothing placed is listed with the reason in data/conn_reasons.json; splices and stiffeners
 are counted there as questions, not placed.
 
@@ -171,10 +172,11 @@ def main(sd):
         if key not in by_xy or z < by_xy[key][0]:
             by_xy[key] = (z, x)
     for key, (c, lo) in bottom.items():
-        sa = (S.get(c["name"]) or {}).get("a") or {}
-        if sa.get("kind") in ("member", "column"):                  # tools/supports.py: the stack starts on steel, not a base
-            reason(c["name"], "base", f"column starts on {sa.get('support')}: no base plate (its connection is not placed)",
-                   "column starts on steel: no base plate")
+        sa = (S.get(c["name"]) or {}).get("a") or {}                 # tools/supports.py: where the stack starts
+        on_steel = sa.get("kind") in ("member", "column")
+        if sa.get("kind") == "free":
+            reason(c["name"], "base", "column starts up in the framing with no member under it and no base plate in the set: nothing placed",
+                   "column start on neither a base nor a member: nothing placed")
             continue
         rec = (by_xy.get(key) or (None, {}))[1]
         bp = rec.get("base_plate") or {}
@@ -196,12 +198,15 @@ def main(sd):
             basis = f"database Column B for {size}: {row['Options used']} (no printed size{', mark ' + bp['mark'] if bp.get('mark') else ''})"
             rod_txt = rod_txt or row["Material (per end / per piece)"]
         n_rod, d_rod = anchors_of(rod_txt)
+        if on_steel:                                                # a bearing plate on the member: its bolts are not anchor rods
+            basis += f"; bearing plate on {sa.get('support')}: no anchor rods, its bolts to the member are not counted"
         s = dims.get(size) or {}
         wl = 2 * (s.get("d", 0) + s.get("bf", 0)) if s else 0.0           # all around the column outline
         weld = (inch(row["Weld size"]) if row and row.get("Weld size") else None) or WELD.get(t, 0.375)
         plan["base_plates"].append({"column": c["name"], "N_in": n_, "B_in": b_, "t_in": t,
-                                    "anchors": {"n": n_rod or 4, "d_in": d_rod or 0.75, "embed_in": 12.0, "edge_in": 1.5,
-                                                "basis": basis + ("" if n_rod and d_rod else "; rod count or size assumed") + "; embedment assumed"},
+                                    "anchors": None if on_steel else {
+                                        "n": n_rod or 4, "d_in": d_rod or 0.75, "embed_in": 12.0, "edge_in": 1.5,
+                                        "basis": basis + ("" if n_rod and d_rod else "; rod count or size assumed") + "; embedment assumed"},
                                     "weld_in": weld, "weld_L_in": round(wl, 1), "weld_basis": "column to base plate all around (database weld size)",
                                     "flags": [basis] + printed})
     if cfg.get("cap_t_in"):

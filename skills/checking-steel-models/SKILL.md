@@ -14,6 +14,7 @@ Each check asks one question in a different way from how the model was built, an
 | Check | Question | Passes when |
 |---|---|---|
 | Support graph | Is every member reached from the column bases through connections, and is every beam and joist end supported? | 0 members listed |
+| Column starts | Does each column stack start on a base, on a member that runs under it, or on neither, and do the anchor rod and foundation plate counts equal the stacks on a base? | Counts by start (`data/supports.json`); stacks on neither listed as unreached and explained |
 | Both ends on one support | Was a back-span or an overhang cut off? | 0, leaving out pieces that sit on one host by design |
 | Joint gaps | Does each connected end touch its support in plan and in level? | Residuals listed by joint class and each class explained |
 | Piece clash | Do two assumed pieces at one joint overlap (a splice and a gusset on one column)? | 0 overlaps |

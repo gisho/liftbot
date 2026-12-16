@@ -2,7 +2,9 @@
 to be free; then a walk from the column bases finds members the frame never reaches.
 
 Nearest support wins (a column within COL_TOL of the end beats a crossing member). A collinear neighbour is a
-continuation, not a support. Columns stack by position; a column that starts above the base must sit on a member.
+continuation, not a support. Columns stack by position. A stack starts on a base, on steel (a frame member runs under its
+bottom: recorded as its support) or on neither (up in the framing with nothing under it and no base plate or rods in
+skel/columns.json: listed as unreached); only a stack on a base is a starting point of the load path.
 Columns, frame braces and elevation-only members carry true z, so on a level with planes (skel/levels.json, see
 tools/elevations.py) an end meets columns at its plane z first, then at nominal (within elevations.COL_WINDOW), and
 meets members on true z. z_nominal is restored first, so the topology is the same before and after that pass.
@@ -122,16 +124,29 @@ def main():
     for c in cols:
         by_xy[(round(c["p0"][0], 1), round(c["p0"][1], 1))].append(c)
     roots, transfer = [], []
-    for stack in by_xy.values():
+    zb = sorted(min(b["p0"][2], b["p1"][2]) for b in beams)
+    floor = zb[len(zb) // 10] - 1.5 if zb else math.inf                 # the lowest framing (grade beams and stray low members aside)
+    sk = os.path.join(HERE, "skel", "columns.json")
+    given = {(round(x["X_ft"], 1), round(x["Y_ft"], 1)): bool(x.get("base_plate") or x.get("anchor_rods"))
+             for x in (json.load(open(sk)).get("columns") or [] if os.path.exists(sk) else [])
+             if isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float))}
+    for key, stack in by_xy.items():
         stack.sort(key=lambda c: c["p0"][2])
         for lo, hi in zip(stack, stack[1:]):
             adj[lo["name"]].add(hi["name"])
             adj[hi["name"]].add(lo["name"])
         low = stack[0]
-        if "base" in " ".join(low["flags"]) or low["p0"][2] < 20:
+        # Where a stack starts. On steel: a frame member runs on under its bottom (one that only ends there frames into
+        # the column). On a base: every other stack the reading calls a base. On neither: up in the framing, nothing
+        # under it, and the column reading gives it no base plate or rods (a post fixed to the side of a member, or to
+        # steel the model does not hold).
+        under = [b for b in beams if 0.75 <= project(b, low["p0"])[0] * math.dist(b["p0"][:2], b["p1"][:2]) <= math.dist(b["p0"][:2], b["p1"][:2]) - 0.75]
+        s = find_support(low, low["p0"], [], under, b_tol=0.75, z_tol=1.5)
+        s = s if s and s[2] == "member" else None
+        based = "base" in " ".join(low["flags"]) or low["p0"][2] < 20
+        if not s and based and not (low["p0"][2] >= floor and given.get(key) is False):
             roots.append(low["name"])
             continue
-        s = find_support(low, low["p0"], [], beams, b_tol=0.75, z_tol=1.5)   # column on a transfer member
         out[low["name"]] = {"a": {"support": s[1]["name"] if s else None, "kind": s[2] if s else "free"}}
         if s:
             adj[low["name"]].add(s[1]["name"])

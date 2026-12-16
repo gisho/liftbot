@@ -34,7 +34,7 @@ Connections come after the frame is final (members, supports, true elevations, e
 - **Every supported end with no tab has a reason** in `conn_reasons.json`: unsized, angle bracing (bolted to gussets or clips, not tabs), back-to-back channel pairs, joist girders (supplier), free or continuation ends. Count the reasons; a large unexplained class is a finding.
 - **One gusset per brace work point, split at the column** (`connections.brace_joints`): braces either side of a column get a plate each; a chevron apex without a column shares one plate.
 - **A gusset bears on what is at the work point.** With a beam there it is the beam flange and the column face; at a column base it is the base plate; on a column above its base with no beam (a canopy post, a strut level framed by misc steel) it is the column face only. Treating that last case as a base stretched the plate down to the base plate and stopped the brace where it could never clear it: on one set 40 such joints carried 40% of the gusset weight (8 times what they should weigh), and the braces were drawn cut near mid-length. The plates already carried the flag "brace end ... ft from the work point": read the flag counts after `tools/connections.py`, and sort gussets by weight, since a plate several times the typical one is a wrong joint, not a big connection.
-- **A base plate under every column stack.** Posts that stand on steel get one too, from the database, flagged: they have no printed mark.
+- **What goes under a column stack depends on where it starts** (`tools/supports.py` decides, `tools/conn_plan.py` places). On a base: the printed plate, else the database's, with its anchor rods. On steel, where a frame member runs on under the post: the same plate as a bearing plate, flagged, with no anchor rods, since its bolts go into the member. On neither, a post up in the framing with nothing under it and no base plate or rods in the column reading (fixed to the side of a member): nothing, listed. Giving every stack a foundation plate with four rods overstated the anchor rods by a third on two sets.
 - **Counted, not placed**: splices, stiffeners, knee-brace parts, drag and moment connections without printed sizes, special details on sheets missing from the set. They go to the question list with their count.
 
 ## Checks before the numbers leave
@@ -57,6 +57,7 @@ Connections come after the frame is final (members, supports, true elevations, e
 | False axial or compression tags of 1 to 6 | detail bubble labels (A1 to E6) matched the tag pattern |
 | A schedule mark placed fewer times than its quantity | its printed size has a trailing note and did not parse |
 | Hundreds of base plates with no mark | posts standing on steel, or the column reader missed the marks |
+| Far more anchor rods than the foundation plan has column bases | posts that stand on steel or hang beside it were given foundation plates with rods: count the stacks by where they start |
 | Base plates overlap at paired columns (an expansion joint) | a rectangular plate drawn with its long side across the column depth: the long side runs along the web |
 | A large no-tab class of one shape | a member type the database has no S1 row for (angles, pairs): decide its connection or count it |
 | Bolt count equal to the number of tabs | groups counted instead of bolts |
