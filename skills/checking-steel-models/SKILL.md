@@ -15,6 +15,7 @@ Each check asks one question in a different way from how the model was built, an
 |---|---|---|
 | Support graph | Is every member reached from the column bases through connections, and is every beam and joist end supported? | 0 members listed |
 | Column starts | Does each column stack start on a base, on a member that runs under it, or on neither, and do the anchor rod and foundation plate counts equal the stacks on a base? | Counts by start (`data/supports.json`); stacks on neither listed as unreached and explained |
+| Load path | Is every column, beam, brace and joist held all the way down to a base, each end on something that is itself held (`tools/load_path.py`, last)? | No first cause without a reason; every accepted class (cantilever marks, bearing on walls, bearing on misc steel) answered for. It proves a complete gravity path in the model, not that the structure is adequate |
 | Both ends on one support | Was a back-span or an overhang cut off? | 0, leaving out pieces that sit on one host by design |
 | Joint gaps | Does each connected end touch its support in plan and in level? | Residuals listed by joint class and each class explained |
 | Piece clash | Do two assumed pieces at one joint overlap (a splice and a gusset on one column)? | 0 overlaps |
@@ -83,6 +84,9 @@ Each check asks one question in a different way from how the model was built, an
 | Joists on one area about double the count next to it | Each joist drawn as two overlapping strokes, counted per stroke |
 | More joists than joist labels on sheets either side of a match line | Joists drawn on both sheets counted on both |
 | A row of joist ends on no member a few feet either side of a sheet edge, the two pieces overlapping | One joist crossing the match line, drawn on both sheets and counted twice with two wrong lengths |
+| A ring of framing where each member is on another and none reaches a column | A corner where beam ends meet with nothing under it, a cantilever the reading did not mark, or framing whose posts or walls are not in the model: open one joint on the drawing before calling it |
+| Every member reached from the bases, yet a knocked-out column changes nothing in the check | The check walks adjacency: two beams on each other reach each other. Work up from the bases instead, and accept an overhang only on the reader's mark |
+| Many beam ends recorded on the beam beside them at a column line | The column tops out under the beam, more than the tolerance below top of steel: the end sits on the column |
 | Pairs of joists end to end in one bay (21 ft and 33 ft in a 55 ft bay), the ends where they meet on no member | One joist whose line is broken by a symbol or a crossing line: counted twice |
 | Rows of short joists with both ends on no member, at right angles to the joists round them | The outline of an opening or pop-up, or a framing line inside it, read as joists |
 | Fewer joists on a wall line than the misc takeoff's seat angles there | Joists on column grid lines dropped by the ledger-row filter |

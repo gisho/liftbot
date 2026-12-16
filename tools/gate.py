@@ -11,7 +11,7 @@ Groups: unsized and unweighed members, not counted rows by reason, piece checks 
 without a joint, ends with no tab by reason, plate flags by text, plates over HEAVY times the typical weight of their
 kind, joist ends on no member, joists not drawn / not counted / flagged, ends in no plane and tops off the plane, hanging
 members by state, callout sweep lists, end tags on no member, reader geometry checks, member flags by text, misc rows
-with a flag (one group: the readers' own words), misc questions. Flag texts the tools write are grouped up to their first
+with a flag (one group: the readers' own words), misc questions, and the load path's first causes, dependents and accepted ends by class (tools/load_path.py). Flag texts the tools write are grouped up to their first
 ':' or '(' with numbers replaced by N.
 usage: python3 tools/gate.py <set_dir>      (exit 1 when a group is open or reopened)
 """
@@ -87,6 +87,12 @@ def groups(sd):
     for k, v in (J("data/misc_questions.json") or {}).items():
         if k != "in_model" and isinstance(v, list):
             g["misc: " + k.replace("_", " ")] = len(v)
+    lp = J("check/load_path.json") or {}                                      # tools/load_path.py: the gravity load path
+    for r in lp.get("first_causes") or []:
+        g["load path: " + r["why"]] += 1
+    g["load path: dependents of a first cause"] = len(lp.get("dependents") or [])
+    for k, v in (lp.get("accepted") or {}).items():
+        g["load path, accepted: " + k] = v
     return {k: v for k, v in g.items() if v}
 
 

@@ -29,7 +29,7 @@ import time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 STEPS = [["{tools}/" + t + ".py", "{set}"] for t in ("assemble", "supports", "elevations", "end_tags", "joists", "conn_plan", "connections",
-                                                       "conn_check", "callout_sweep", "misc_steel", "estimate")]
+                                                       "conn_check", "callout_sweep", "misc_steel", "estimate", "load_path")]
 WATCH = ("data", "check", "verify")                                    # where steps write what is compared (out/*.xlsx is not: binary)
 
 
@@ -129,7 +129,7 @@ def main(sd, work):
     for row in report:
         differs += len(row["differs"])
         print(f"{row['step']:22} exit {row['exit']} {row['seconds']:6.1f} s  wrote {len(row['wrote']):3d}  differs {len(row['differs'])}  new {len(row['new'])}"
-              + (f"  ERROR {row['error']}" if row["exit"] else ""))
+              + ("" if not row["exit"] else f"  ERROR {row['error']}" if row["error"] else f"  (its own verdict: {row['last_line'][:90]})"))
         for d in row["differs"]:
             print(f"    {d['file']}: {d['how']}\n      {d['hint']}")
         del row["script"]
