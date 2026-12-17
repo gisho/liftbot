@@ -65,7 +65,7 @@ class PrintedRules(unittest.TestCase):
         self.assertFalse(any("reach_in" in t or "column_plates" in t for t in plan["tabs"]))
         self.assertFalse(any("t_in" in b for j in plan["joints"] for b in j["braces"]))
         post = next(b for b in plan["base_plates"] if b["column"] == "P1")
-        self.assertEqual((post["t_in"], "axis" in post, "bolts" in post), (0.75, False, False))
+        self.assertEqual((post["t_in"], "axis" in post, "bolts" in post), (0.75, True, False))       # on the beam's flange, along the beam, key or no key
         self.assertEqual({p["kind"] for p in self.build(plan).plates}, {"shear tabs", "gussets", "base plates"})
 
     def test_a_printed_thickness_without_a_plan_size_keeps_its_thickness(self):

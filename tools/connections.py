@@ -358,6 +358,8 @@ class Builder:
             if a and a.get("n"):                                   # rods at the corners (and mid-sides past four), inset by edge
                 ex, ey = b["N_in"] / 2 - a.get("edge_in", 2.0), b["B_in"] / 2 - a.get("edge_in", 2.0)
                 spots = [(ex, ey), (-ex, ey), (-ex, -ey), (ex, -ey), (0, ey), (0, -ey), (ex, 0), (-ex, 0)][: a["n"]]
+                if a["n"] == 2:                                    # a pair: one each side of the column, not both on one edge
+                    spots = [(0, ey), (0, -ey)]
                 length = a.get("embed_in", 12.0) + b["t_in"] + 2.0
                 for k, (dx, dy) in enumerate(spots):
                     ctr = add(c["p0"], [(u[0] * dx + v[0] * dy) / 12, (u[1] * dx + v[1] * dy) / 12, (2.0 - length / 2) / 12])

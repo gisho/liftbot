@@ -224,7 +224,22 @@ def resolve(S, members):
         if covered_ft(row_m, [p for _, p in pieces]) >= 0.5 * math.dist(row_m["p0"][:2], row_m["p1"][:2]):
             drop.add(id(row_m))
             replaced += [(row_m["name"], add_m["name"]) for _, add_m in pieces]
-    for a, b in pairs():
+    def other_label():                                 # the same size on the same line at the same height under two level names
+        cells = collections.defaultdict(list)
+        for m in members:
+            cells[round(m["p0"][2] * 2)].append(m)
+        for k in sorted(cells):
+            for i, a in enumerate(cells[k]):
+                for b in cells[k][i + 1:] + cells.get(k + 1, []):
+                    if (a["level"] == b["level"] or a["size"] != b["size"] or not a["size"] or (a["page"], a["view"]) == (b["page"], b["view"])
+                            or id(a) in drop or id(b) in drop or abs(a["p0"][2] - b["p0"][2]) > 0.5):
+                        continue
+                    short = min(math.dist(a["p0"][:2], a["p1"][:2]), math.dist(b["p0"][:2], b["p1"][:2]))
+                    if overlap(a, b) >= max(1.0, 0.5 * short):
+                        yield a, b
+    for a, b in list(pairs()) + list(other_label()):
+        if id(a) in drop or id(b) in drop:
+            continue
         if (a["page"], a["view"]) != (b["page"], b["view"]):
             mid = [(a["p0"][k] + a["p1"][k]) / 2 for k in (0, 1)]
             va = next(v for v in S.views[a["page"]] if v["view"] == a["view"])

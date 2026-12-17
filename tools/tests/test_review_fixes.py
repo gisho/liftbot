@@ -100,6 +100,42 @@ class ListedNotLost(unittest.TestCase):
         self.assertEqual([(r["id"], r["why"][:35]) for r in out["not_counted"]], [("schedule 30K9", "in the joist schedule, none counted")])
 
 
+class AnchorText(unittest.TestCase):
+    def test_count_diameter_and_embedment_from_the_printed_forms(self):
+        import conn_plan as C
+        cases = {'2 ANCHORS HAS \u00d83/4" + ADHESIVE + 4" MIN. EMBED': ((2, 0.75), 4.0),          # was (None, 2.0): four rods of 2 in
+                 '4-HAS-V-36 3/4"\u00d8 GALV. + 6" MIN. EMBED': ((4, 0.75), 6.0),                 # was (None, 36.75): the grade read as inches
+                 '4-3/4"\u00d8 (STD)': ((4, 0.75), None), '4-1 1/4"\u00d8 (BRACING)': ((4, 1.25), None), '(8) 2-1/4" DIA. GR. 105, 33" embed': ((8, 2.25), 33.0),
+                 '1-1/4" DIA A.R.': ((None, 1.25), None), '4 x 1" anchor rods': ((4, 1.0), None), "(4) 1\"\u00d8 anchor rods; embed 1'-0\" (detail)": ((4, 1.0), 12.0),
+                 "(4) 1-1/2\"\u00d8 anchor rods; embed 3'-3\"": ((4, 1.5), 39.0), '(2) 1/2"\u00d8 expansion anchors embed 2"': ((2, 0.5), 2.0),
+                 '4 RODS 3/4" DIA': ((4, 0.75), None), "": ((None, None), None)}
+        self.assertEqual({t: (C.anchors_of(t), C.embed_of(t)) for t in cases}, cases)
+
+
+class SameMemberOnce(unittest.TestCase):
+    def test_one_size_on_one_line_at_one_height_under_two_level_names_is_one_member(self):
+        import test_assemble_resolve as T
+        def m(name, level, page, size="W12X30", z=90.0):
+            return dict(T.row(name, [0, 0], [20, 0], page=page), level=level, size=size, p0=[0, 0, z], p1=[20, 0, z])
+        keep = lambda *ms: sorted(x["name"] for x in (lambda L: (assemble.resolve(T.OneView(), L), L)[1])(list(ms)))
+        self.assertEqual(len(keep(m("roof", "ROOF", 1), m("stair", "STAIR ROOF", 2))), 1)                        # read on the main plan and on the enlarged one
+        self.assertEqual(len(keep(m("roof", "ROOF", 1), m("tray", "TRAY", 2, size="W8X10"))), 2)                 # another size beside it: another member
+        self.assertEqual(len(keep(m("roof", "ROOF", 1), m("low", "LOW", 2, z=88.0))), 2)                         # another height
+
+
+class SupportInReach(unittest.TestCase):
+    def test_a_level_label_is_not_a_height(self):
+        import supports
+        beam = lambda name, z, p0, p1: {"name": name, "kind": "beam", "size": "W24X55", "level": "L2", "p0": p0 + [z], "p1": p1 + [z]}
+        low, girder = beam("low", 14.5, [0, 0], [20, 0]), beam("girder", 22.0, [0, -10], [0, 10])
+        supports.DEPTH.clear()
+        supports.DEPTH["W24X55"] = 2.0
+        self.assertIsNone(supports.find_support(low, low["p0"], [], [girder]))                 # 7.5 ft above it: was recorded as its support
+        near = beam("girder", 17.0, [0, -10], [0, 10])                                         # within the girder's depth plus the reach
+        self.assertEqual(supports.find_support(low, low["p0"], [], [near])[1]["name"], "girder")
+        supports.DEPTH.clear()
+
+
 class Replay(unittest.TestCase):
     def replay(self, step):
         sd = set_dir(**{"data/out.json": {"v": 1}})

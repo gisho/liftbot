@@ -117,13 +117,32 @@ def anchors_of(text):
     t = (text or "").replace("”", '"').replace("″", '"')
     num = r"\d+\s*-\s*\d+/\d+|\d+\s+\d+/\d+|\d+/\d+|\d+(?:\.\d+)?"
     m = re.search(rf"(?:\((\d+)\)|(\d+)\s*[xX×]|(\d+)\s*-)?\s*({num})\s*\"?\s*(?:Ø|DIA\b|ANCHOR|ROD|A\.?R\.?|A\.?B\.?)", t, re.I)
+    n = d = None
+    if m:
+        n, d = m.group(1) or m.group(2) or m.group(3), m.group(4)
+        if m.group(3) and int(m.group(3)) < 4:         # '1-1/4"' read as count 1 and 1/4: a mixed number, not a count
+            d, n = f"{m.group(3)}-{d}", None
+        n, d = (int(n) if n else None), inch(d.replace(" ", "-") if re.fullmatch(r"\d+\s+\d+/\d+", d) else d)
+    lead = re.match(r"\s*\(?(\d+)\)?\s*(?:-\s*[A-Z]|ANCHORS?\b|RODS?\b)", t, re.I)     # '2 ANCHORS HAS Ø3/4"', '4-HAS-V-36 3/4"Ø': the count leads
+    if lead:
+        n = int(lead.group(1))
+        if m and m.start(4) == lead.start(1):          # the count is not also the diameter
+            d = None
+    if d is None or d > 4:                             # 'Ø3/4"' has the symbol first; in 'V-36 3/4"Ø' the 36 is a grade, not inches
+        sym = re.search(rf"Ø\s*({num})", t) or re.search(r"(\d+/\d+|\d+(?:\.\d+)?)\s*\"?\s*(?:Ø|DIA\b)", t, re.I)
+        d = inch(sym.group(1).replace(" ", "-")) if sym else None
+    return n, d
+
+
+def embed_of(text):
+    """Printed embedment in inches from anchor text ('33" embed', "embed 1'-0\"", '4" MIN. EMBED', 'embed 7" min'), or None."""
+    t = (text or "").replace("\u201d", '"').replace("\u2033", '"')
+    length = r"(\d+)\s*'\s*-?\s*(\d+(?:\.\d+)?)?\s*\"?|(\d+(?:\.\d+)?)\s*\""
+    m = re.search(rf"(?:{length})\s*(?:MIN\.?\s*)?EMBED", t, re.I) or re.search(rf"EMBED\w*\.?\s*(?:{length})", t, re.I)
     if not m:
-        return None, None
-    n = m.group(1) or m.group(2) or m.group(3)
-    d = m.group(4)
-    if m.group(3) and int(m.group(3)) < 4:             # '1-1/4"' read as count 1 and 1/4: a mixed number, not a count
-        d, n = f"{m.group(3)}-{d}", None
-    return (int(n) if n else None), inch(d.replace(" ", "-") if re.fullmatch(r"\d+\s+\d+/\d+", d) else d)
+        return None
+    ft, inches, only_in = m.groups()[:3]
+    return float(only_in) if only_in else int(ft) * 12 + float(inches or 0)
 
 
 def defaults():
@@ -415,6 +434,10 @@ def main(sd):
                                 stiffener_flags=[f"stiffener each side of the web under the post ({pb.get('basis') or 'config post_bearing'})"] + printed)
             if pb.get("bolts"):
                 more["bolts"] = pb["bolts"]
+        sm = by_name.get(sa.get("support")) or {}                   # a plate under a post on a beam lies on the flange, along the beam
+        run = math.hypot(sm["p1"][0] - sm["p0"][0], sm["p1"][1] - sm["p0"][1]) if on_steel and sm.get("kind") == "beam" else 0
+        if run > 1e-6 and "axis" not in more:
+            more["axis"] = [round((sm["p1"][0] - sm["p0"][0]) / run, 6), round((sm["p1"][1] - sm["p0"][1]) / run, 6), 0.0]
         if on_steel:                                                # a bearing plate on the member: its bolts are not anchor rods
             basis += f"; bearing plate on {sa.get('support')}: no anchor rods, its bolts to the member are " + \
                 (f"counted as printed ({more['bolts']['n']} of {more['bolts']['d_in']:g} in)" if more.get("bolts") else "not counted")
@@ -422,8 +445,9 @@ def main(sd):
         weld = (inch(row["Weld size"]) if row and row.get("Weld size") else None) or WELD.get(t, 0.375)
         plan["base_plates"].append({"column": c["name"], "N_in": n_, "B_in": b_, "t_in": t,
                                     "anchors": None if on_steel else {
-                                        "n": n_rod or 4, "d_in": d_rod or 0.75, "embed_in": 12.0, "edge_in": 1.5,
-                                        "basis": basis + ("" if n_rod and d_rod else "; rod count or size assumed") + "; embedment assumed"},
+                                        "n": n_rod or 4, "d_in": d_rod or 0.75, "embed_in": embed_of(rod_txt) or 12.0, "edge_in": 1.5,
+                                        "basis": basis + ("" if n_rod and d_rod else "; rod count or size assumed")
+                                        + ("; embedment printed" if embed_of(rod_txt) else "; embedment assumed")},
                                     "weld_in": weld, "weld_L_in": round(wl, 1), "weld_basis": "column to base plate all around (database weld size)",
                                     "flags": [basis] + printed, **more})
     if cfg.get("cap_t_in"):

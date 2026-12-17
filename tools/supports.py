@@ -21,6 +21,8 @@ import elevations
 
 HERE = None                                          # the set folder, from the command line
 PLANES = {}                                          # level: [plane] from skel/levels.json, read by main()
+DEPTH = {}                                           # table designation: depth in ft, read by main() (empty: no depth allowance)
+LABEL_REACH = 1.5                                    # on one level label a support may be this far off in height past the deeper member's depth
 COL_TOL, BEAM_TOL, Z_TOL = 0.75, 0.6, 1.0
 BRACE_TOL, BRACE_Z = 1.0, 3.0           # frame braces end at scaled work points below the beam (gusset)
 
@@ -68,7 +70,9 @@ def find_support(m, p, cols, beams, xy_tol=COL_TOL, b_tol=BEAM_TOL, z_tol=Z_TOL)
         if not (-0.02 <= t <= 1.02 and d <= b_tol):
             continue
         q = at(b, min(max(t, 0), 1))                     # true z with true z (equal to nominal off the planes)
-        if same_level or abs(true_z(b, q) - tz) <= z_tol:
+        dz = abs(true_z(b, q) - tz)                      # a level label is not a height: a T.O.S. tag or a plane can move either member
+        deep = max(DEPTH.get(str(m.get("size") or "").upper(), 0.0), DEPTH.get(str(b.get("size") or "").upper(), 0.0))
+        if dz <= z_tol or (same_level and dz <= deep + LABEL_REACH):
             if parallel(m, b) and m["kind"] != "brace":
                 cont = cont or (d, b, "collinear continuation")
                 continue
@@ -96,6 +100,12 @@ def why_free(m):
 def main():
     M = json.load(open(os.path.join(HERE, "data", "model_members.json")))
     PLANES.clear()
+    DEPTH.clear()
+    try:                                                  # member depths for the height test on one level label
+        import build3d
+        DEPTH.update({k: v["d"] / 12 for k, v in build3d.load_shapes().items() if v.get("d")})
+    except OSError:
+        pass
     lv = os.path.join(HERE, "skel", "levels.json")
     for pl in (json.load(open(lv)).get("planes") or []) if os.path.exists(lv) else []:
         PLANES.setdefault(pl["level"], []).append(pl)
