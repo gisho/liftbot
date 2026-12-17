@@ -69,8 +69,9 @@ def find_support(m, p, cols, beams, xy_tol=COL_TOL, b_tol=BEAM_TOL, z_tol=Z_TOL)
         same_level = m.get("level") is not None and m.get("level") == b.get("level")    # topology on nominal levels
         if not (-0.02 <= t <= 1.02 and d <= b_tol):
             continue
-        q = at(b, min(max(t, 0), 1))                     # true z with true z (equal to nominal off the planes)
-        dz = abs(true_z(b, q) - tz)                      # a level label is not a height: a T.O.S. tag or a plane can move either member
+        tt = min(max(t, 0), 1)                           # true z with true z (equal to nominal off the planes)
+        z0, z1 = true_z(b, b["p0"]), true_z(b, b["p1"])  # the support's height here is on the line between its own moved ends:
+        dz = abs(z0 + (z1 - z0) * tt - tz)               # a point of it outside every plane is not back at the nominal level
         deep = max(DEPTH.get(str(m.get("size") or "").upper(), 0.0), DEPTH.get(str(b.get("size") or "").upper(), 0.0))
         if dz <= z_tol or (same_level and dz <= deep + LABEL_REACH):
             if parallel(m, b) and m["kind"] != "brace":

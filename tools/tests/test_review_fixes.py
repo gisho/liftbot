@@ -135,6 +135,17 @@ class SupportInReach(unittest.TestCase):
         self.assertEqual(supports.find_support(low, low["p0"], [], [near])[1]["name"], "girder")
         supports.DEPTH.clear()
 
+    def test_a_support_raised_by_a_plane_at_its_ends_is_not_at_the_nominal_level_in_between(self):
+        import supports
+        beam = lambda name, p0, p1: {"name": name, "kind": "beam", "size": "W24X55", "level": "L2", "p0": p0 + [14.5], "p1": p1 + [14.5]}
+        low, canopy = beam("low", [0, 0], [20, 0]), beam("canopy", [0, -30], [0, 30])      # the canopy's ends lie in planes 8 ft up; the joint does not
+        supports.PLANES.clear()
+        supports.PLANES["L2"] = [{"level": "L2", "area_ft": {"X": [-5, 5], "Y": [y0, y1]}, "z": [22.5, 0, 0]} for y0, y1 in ((-35, -25), (25, 35))]
+        try:
+            self.assertIsNone(supports.find_support(low, low["p0"], [], [canopy]))
+        finally:
+            supports.PLANES.clear()
+
 
 class Replay(unittest.TestCase):
     def replay(self, step):
