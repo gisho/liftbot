@@ -9,7 +9,8 @@ Each kept run is a block from the bottom (config, else the lowest column foot) t
 over the part of the run that carries steel: a symbol. No reading holds a wall's height, its openings or its panel joints, and none of it is in the estimate.
 config.json "walls": {"pages": [16, 17], "w_max": 0.45 (heaviest outline stroke, pt), "thick_ft": [0.5, 1.7],
                       "min_ft": 20 (shortest line that can be a wall), "tol_ft": 1.0 (an end this far off the wall still
-                      bears on it), "bottom_ft": -1.5 (optional)}
+                      bears on it), "bottom_ft": -1.5 (optional), "reach_ft": 30 (a foundation plan shows that a wall
+                      starts, not how high it goes: an end more than this above the bottom is listed, not held)}
 Writes data/walls.json {basis, candidates, walls [{axis, at_ft, from_ft, to_ft, thick_ft, drawn_from_ft, drawn_to_ft, bottom_ft,
 top_ft, pages, bears: {joist ends, member ends}}]} and data/wall_meshes.json (layer "foundations"; tools/steel_viewer.py and
 tools/ifc_export.py draw it). Without the config section it writes nothing.
@@ -111,9 +112,13 @@ def main(sd):
         if m and m["kind"] == "beam":
             ends += [(f"{name} end {e}", m["p0"] if e == "a" else m["p1"]) for e in "ab" if (rec.get(e) or {}).get("kind") == "free"]
     bottom = conf.get("bottom_ft", min((m["p0"][2] for m in members if m["kind"] == "column"), default=0.0))
-    walls, meshes = [], []
+    reach, walls, meshes, high = conf.get("reach_ft", 30.0), [], [], []
     for w in runs:
-        held = [(n, p) for n, p in ends if on(w, p, tol)]
+        near = [(n, p) for n, p in ends if on(w, p, tol)]
+        held = [(n, p) for n, p in near if p[2] - bottom <= reach]
+        if len(near) > len(held):
+            high.append({"axis": w["axis"], "at_ft": w["at_ft"], "ends": len(near) - len(held), "heights_ft": sorted({round(p[2], 1) for n, p in near if p[2] - bottom > reach}),
+                         "why": f"on a wall line of the foundation plan but more than {reach:g} ft above its bottom: the plan does not show the wall that high"})
         if not held:
             continue
         along = [p[0] if w["axis"] == "X" else p[1] for _, p in held]        # drawn only where it carries steel, DRAW_PAST_FT past the outer ends
@@ -130,11 +135,12 @@ def main(sd):
     basis = (f"tools/walls.py: pairs of lines up to {conf.get('w_max', 0.45)} pt, {conf.get('thick_ft', [0.5, 1.7])} ft apart and at least {conf.get('min_ft', 20)} ft long on pages "
              f"{conf['pages']}; kept where a joist end on no model member or a free beam end lies on the run within {tol} ft; "
              "height from the lowest column foot to the highest such end: symbols for display, not in the estimate")
-    json.dump({"basis": basis, "candidates": len(runs), "tol_ft": tol, "walls": walls}, open(os.path.join(sd, "data", "walls.json"), "w"), indent=1)
+    json.dump({"basis": basis, "candidates": len(runs), "tol_ft": tol, "walls": walls, "above_reach": high}, open(os.path.join(sd, "data", "walls.json"), "w"), indent=1)
     json.dump(meshes, open(os.path.join(sd, "data", "wall_meshes.json"), "w"), separators=(",", ":"))
     n_j, n_m = (sum(w["bears"][k] for w in walls) for k in ("joist ends", "member ends"))
     print(f"{len(runs)} pairs of wall lines on pages {conf['pages']}; {len(walls)} carry steel ({sum(w['drawn_to_ft'] - w['drawn_from_ft'] for w in walls):.0f} ft drawn): "
-          f"{n_j} joist ends and {n_m} beam ends bear on them; {len(runs) - len(walls)} pairs with no steel on them are not drawn")
+          f"{n_j} joist ends and {n_m} beam ends bear on them; {len(runs) - len(walls)} pairs with no steel on them are not drawn"
+          + (f"; {sum(h['ends'] for h in high)} ends on a wall line more than {reach:g} ft up are listed, not held" if high else ""))
 
 
 if __name__ == "__main__":

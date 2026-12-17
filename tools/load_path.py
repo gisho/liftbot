@@ -87,7 +87,7 @@ def solve(members, recs, joists=(), misc=(), depth_ft=lambda size: DEPTH, record
 
     def on_wall(p):                                                 # an end on a wall line of the foundation plan that carries steel
         import walls as W
-        return any(W.on(w, p, wall_tol) for w in wall_runs)
+        return any(W.on(w, p, wall_tol) and p[2] <= w["top_ft"] + 1.0 for w in wall_runs)       # not an end far above what the wall is drawn to
     by = {m["name"]: m for m in members}
     placed = [j for j in joists if "p0" in j]
     depth = lambda j: max(j["depth_in"] if isinstance(j["depth_in"], list) else [j["depth_in"]]) / 12

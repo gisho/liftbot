@@ -21,7 +21,8 @@ class WallsThatCarrySteel(unittest.TestCase):
         files = {"config.json": {"walls": {"pages": [3]}}, "data/p03.json": page,
                  "skel/grids.json": {"sheets": [{"page": 3, "transform": {"X_ft": [0.25, 0, 0], "Y_ft": [0, -0.25, 100]}}]},
                  "data/joists.json": {"off_support": [{"id": "J1", "level": "ROOF", "end": [20.0, 50.2, 14.0]}, {"id": "J2", "level": "ROOF", "end": [60.0, 49.9, 15.0]},
-                                                      {"id": "J3", "level": "ROOF", "end": [60.0, 70.0, 15.0]}]},
+                                                      {"id": "J3", "level": "ROOF", "end": [60.0, 70.0, 15.0]},
+                                                      {"id": "J4", "level": "HIGH", "end": [80.0, 50.0, 95.0]}]},        # on the line, 96 ft up
                  "data/model_members.json": [{"name": "C1", "kind": "column", "p0": [0, 0, -1.5], "p1": [0, 0, 20]}], "data/supports.json": {}}
         for name, obj in files.items():
             with open(os.path.join(self.sd, name), "w") as f:
@@ -39,6 +40,7 @@ class WallsThatCarrySteel(unittest.TestCase):
         self.assertAlmostEqual(max(xs) - min(xs), 50 * 0.3048)
         self.assertAlmostEqual(max(zs) - min(zs), 16.5 * 0.3048)
         self.assertEqual(mesh["layer"], "foundations")
+        self.assertEqual([(h["ends"], h["heights_ft"]) for h in self.out["above_reach"]], [(1, [95.0])])      # listed: the plan does not show the wall that high
 
     def test_the_load_path_takes_an_end_on_such_a_wall_as_held_there(self):
         joist = lambda i, y: {"id": i, "kind": "joist", "designation": "24K5", "level": "ROOF", "p0": [20.0, y, 14.0], "p1": [20.0, y - 30, 14.0], "depth_in": 24}

@@ -140,10 +140,12 @@ def main():
     zb = sorted(min(b["p0"][2], b["p1"][2]) for b in beams)
     floor = zb[len(zb) // 10] - 1.5 if zb else math.inf                 # the lowest framing (grade beams and stray low members aside)
     sk = os.path.join(HERE, "skel", "columns.json")
-    given = {(round(x["X_ft"], 1), round(x["Y_ft"], 1)): bool(x.get("base_plate") or x.get("anchor_rods"))
-             for x in (json.load(open(sk)).get("columns") or [] if os.path.exists(sk) else [])
-             if isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float))
-             and ("base_plate" in x or "anchor_rods" in x)}                # a reading with no such fields says nothing either way
+    given = {}
+    for x in (json.load(open(sk)).get("columns") or [] if os.path.exists(sk) else []):
+        if (isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float))
+                and ("base_plate" in x or "anchor_rods" in x)):               # a reading with no such fields says nothing either way
+            key = (round(x["X_ft"], 1), round(x["Y_ft"], 1))                 # a roof post read at a column's plan point is a second record there:
+            given[key] = given.get(key, False) or bool(x.get("base_plate") or x.get("anchor_rods"))   # a base in any of them is the stack's
     for key, stack in by_xy.items():
         stack.sort(key=lambda c: c["p0"][2])
         for lo, hi in zip(stack, stack[1:]):

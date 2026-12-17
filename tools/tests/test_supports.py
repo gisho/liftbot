@@ -24,6 +24,7 @@ MEMBERS = [M("C1", "column", [0, 0, -1], [0, 0, 20], ["base at -1 ft"]), M("C2",
            M("P3", "column", [40, 5, 19], [40, 5, 30], ["base at 19 ft"]),                   # on a stem wall up at the framing: a base plate is printed
            M("J1", "column", [60, 0, 0], [60, 0, 10], ["base at 0 ft (inferred slab)"], "W8X18")]   # a jamb at grade: the reading gives it no base
 READING = {"columns": [{"X_ft": 0, "Y_ft": 0, "base_plate": {"mark": "BP1", "size_printed": 'PL 1" x 12" x 12"'}, "anchor_rods": '(4) 1" dia.'},
+                       {"X_ft": 0, "Y_ft": 0, "kind": "post on roof framing", "base_plate": None, "anchor_rods": None},   # a roof post read at C1's plan point: C1 keeps its base
                        {"X_ft": 30, "Y_ft": 0, "base_plate": {"mark": "BP1", "size_printed": 'PL 1" x 12" x 12"'}},
                        {"X_ft": 0, "Y_ft": 8, "base_plate": {"mark": "BP1", "size_printed": 'PL 1" x 12" x 12"'}},
                        {"X_ft": 15, "Y_ft": 0, "base_plate": {"mark": None, "size_printed": 'PL 1/2" x 8" x 8"'}, "anchor_rods": None},

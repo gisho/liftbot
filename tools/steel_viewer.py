@@ -78,8 +78,11 @@ def column_bases(set_dir, members):
     connection plan and a support check."""
     J = lambda rel: json.load(open(os.path.join(set_dir, rel))) if os.path.exists(os.path.join(set_dir, rel)) else None
     plan, held, sched = J("data/conn_plan.json"), J("data/supports.json"), J("skel/columns.json") or {}
-    given = {(round(x["X_ft"], 1), round(x["Y_ft"], 1)): bool(x.get("base_plate") or x.get("anchor_rods")) for x in sched.get("columns") or []
-             if isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float))}                  # as tools/supports.py reads it
+    given = {}
+    for x in sched.get("columns") or []:                          # as tools/supports.py reads it: a base in any record at the point
+        if isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float)):
+            key = (round(x["X_ft"], 1), round(x["Y_ft"], 1))
+            given[key] = given.get(key, False) or bool(x.get("base_plate") or x.get("anchor_rods"))
     return concrete_bases(members, plan, held, given) if plan and held is not None else ([], [])
 
 
