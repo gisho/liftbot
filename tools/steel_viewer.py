@@ -9,7 +9,9 @@ usage: python3 tools/steel_viewer.py <set_dir> [version]   (config "viewer": {"i
 write() from its own launcher).
 Concrete under the column bases goes on "foundations" (concrete_bases): a block under each column stack the support
 check takes as standing on a base, where the set gives evidence of one. It is a symbol for the picture: no reading
-holds a pier or footing size, nothing is written to data/, and the estimate, the IFC and the checks never see it.
+holds a pier or footing size, nothing is written to data/, and the estimate and the checks never see it. The IFC step
+writes the same blocks as IfcFooting, each saying it is a symbol and not in the estimate. Walls that carry steel
+(data/wall_meshes.json from tools/walls.py, when present) go on the same layer, and into the IFC as IfcWall.
 """
 import json
 import os
@@ -71,16 +73,22 @@ def concrete_bases(members, plan, supports, given):
     return records, listed
 
 
+def column_bases(set_dir, members):
+    """concrete_bases for a set, from its files (members as read, not mirrored) -> (records, listed); none without a
+    connection plan and a support check."""
+    J = lambda rel: json.load(open(os.path.join(set_dir, rel))) if os.path.exists(os.path.join(set_dir, rel)) else None
+    plan, held, sched = J("data/conn_plan.json"), J("data/supports.json"), J("skel/columns.json") or {}
+    given = {(round(x["X_ft"], 1), round(x["Y_ft"], 1)): bool(x.get("base_plate") or x.get("anchor_rods")) for x in sched.get("columns") or []
+             if isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float))}                  # as tools/supports.py reads it
+    return concrete_bases(members, plan, held, given) if plan and held is not None else ([], [])
+
+
 def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connections=False):
     import build3d
     import joists
     name = "model_members_display.json" if connections else "model_members.json"
     members = json.load(open(os.path.join(set_dir, "data", name)))
-    J = lambda rel: json.load(open(os.path.join(set_dir, rel))) if os.path.exists(os.path.join(set_dir, rel)) else None
-    plan, held, sched = J("data/conn_plan.json"), J("data/supports.json"), J("skel/columns.json") or {}
-    given = {(round(x["X_ft"], 1), round(x["Y_ft"], 1)): bool(x.get("base_plate") or x.get("anchor_rods")) for x in sched.get("columns") or []
-             if isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float))}                  # as tools/supports.py reads it
-    bases, no_base = concrete_bases(members, plan, held, given) if connections and plan and held is not None else ([], [])
+    bases, no_base = column_bases(set_dir, members) if connections else ([], [])
     mirror = left_handed(set_dir)                                 # page y down with X right: show it as seen from above
     if mirror:
         members = [dict(m, p0=[m["p0"][0], -m["p0"][1], m["p0"][2]], p1=[m["p1"][0], -m["p1"][1], m["p1"][2]]) for m in members]
@@ -102,7 +110,8 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
                          "verts": [c for p in v for c in p], "faces": f}, "frame"))
     misc = os.path.join(set_dir, "data", "misc_meshes.json")      # tools/misc_steel.py, layer misc
     joists = os.path.join(set_dir, "data", "joist_meshes.json")   # tools/joists.py, layer joists
-    paths = ([os.path.join(set_dir, "data", "conn_meshes.json")] if connections else []) + [p for p in (misc, joists) if os.path.exists(p)]
+    walls = os.path.join(set_dir, "data", "wall_meshes.json")     # tools/walls.py, layer foundations: display only
+    paths = ([os.path.join(set_dir, "data", "conn_meshes.json")] if connections else []) + [p for p in (misc, joists, walls) if os.path.exists(p)]
     for rows in [json.load(open(path)) for path in paths] + [bases]:
         for r in rows:
             layer = r.pop("layer", "connections")                    # plates and bolts: connections; weld beads: welds

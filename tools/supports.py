@@ -2,9 +2,11 @@
 to be free; then a walk from the column bases finds members the frame never reaches.
 
 Nearest support wins (a column within COL_TOL of the end beats a crossing member). A collinear neighbour is a
-continuation, not a support. Columns stack by position. A stack starts on a base, on steel (a frame member runs under its
-bottom, or ends under it when the stack is up in the framing: recorded as its support) or on neither (up in the framing with nothing under it and no base plate or rods in
-skel/columns.json: listed as unreached); only a stack on a base is a starting point of the load path.
+continuation, not a support. Columns stack by position. A stack starts on steel (a frame member runs under its bottom,
+or ends under it when the stack is up in the framing: recorded as its support), on a base, or on neither. On a base needs
+evidence: skel/columns.json gives the column a base plate or anchor rods, the member carries a printed plate, or, where
+the reading says nothing either way, the model's own flag says base. Nothing under it and no evidence is "neither" at any
+height: listed as unreached, with no plate or rods. Only a stack on a base is a starting point of the load path.
 Columns, frame braces and elevation-only members carry true z, so on a level with planes (skel/levels.json, see
 tools/elevations.py) an end meets columns at its plane z first, then at nominal (within elevations.COL_WINDOW), and
 meets members on true z. z_nominal is restored first, so the topology is the same before and after that pass.
@@ -140,7 +142,8 @@ def main():
     sk = os.path.join(HERE, "skel", "columns.json")
     given = {(round(x["X_ft"], 1), round(x["Y_ft"], 1)): bool(x.get("base_plate") or x.get("anchor_rods"))
              for x in (json.load(open(sk)).get("columns") or [] if os.path.exists(sk) else [])
-             if isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float))}
+             if isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float))
+             and ("base_plate" in x or "anchor_rods" in x)}                # a reading with no such fields says nothing either way
     for key, stack in by_xy.items():
         stack.sort(key=lambda c: c["p0"][2])
         for lo, hi in zip(stack, stack[1:]):
@@ -161,8 +164,13 @@ def main():
         under = [b for b in beams if carries(b)]
         s = find_support(low, low["p0"], [], under, b_tol=0.75, z_tol=1.5)
         s = s if s and s[2] == "member" else None
-        based = "base" in " ".join(low["flags"]) or low["p0"][2] < 20
-        if not s and based and not (up and given.get(key) is False):
+        # On a base only where the set gives evidence of one: the column reading gives this column a base plate or rods,
+        # the member carries a printed plate (a set's own model), or, where the reading says nothing either way, the
+        # model's own word that it starts on a base. A foot with nothing under it and none of these is listed, at any
+        # height: a low foot used to be taken as a base, and got a plate and rods nobody printed.
+        known = given.get(key)
+        based = known or bool((low.get("src") or {}).get("base_plate")) or (known is None and "base" in " ".join(low["flags"]))
+        if not s and based:
             roots.append(low["name"])
             continue
         out[low["name"]] = {"a": {"support": s[1]["name"] if s else None, "kind": s[2] if s else "free"}}

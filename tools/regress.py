@@ -30,7 +30,7 @@ import time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 STEPS = [["{tools}/" + t + ".py", "{set}"] for t in ("assemble", "column_webs", "assemble", "supports", "elevations", "end_tags", "joists", "conn_plan", "connections",
-                                                       "conn_check", "callout_sweep", "misc_steel", "estimate", "load_path", "ifc_export")]
+                                                       "conn_check", "callout_sweep", "misc_steel", "estimate", "walls", "load_path", "ifc_export")]
 WATCH = ("data", "check", "verify")                                    # where steps write what is compared (out/*.xlsx is not: binary)
 
 

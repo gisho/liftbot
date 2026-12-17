@@ -71,6 +71,11 @@ def expected(set_dir, shapes=None):
         put(m["name"], box(flip(drawn[m["name"]]["verts"])) if m["name"] in drawn else None)
     for r in meshes:
         put(r["name"], box(flip(r["verts"])))
+    for r in (J("wall_meshes.json") if has("wall_meshes.json") else []):       # tools/walls.py
+        put(r["name"], box(flip(r["verts"])))
+    if has("conn_meshes.json"):                              # concrete base symbols, as the exporter and the viewer place them
+        for r in steel_viewer.column_bases(set_dir, J("model_members_display.json"))[0]:
+            put(r["name"], box(flip(r["verts"])))
     return out, twice
 
 

@@ -21,13 +21,15 @@ MEMBERS = [M("C1", "column", [0, 0, -1], [0, 0, 20], ["base at -1 ft"]), M("C2",
            M("P5", "column", [50, 0, 20], [50, 0, 24], [], "HSS4X4X1/4"), M("R1", "beam", [50, 0, 20.6], [58, 0, 20.6], level="L2"),   # a rail into a post above its foot
            M("P1", "column", [15, 0, 20], [15, 0, 30], ["base at 20 ft"], "HSS4X4X1/4"),     # a post on the beam
            M("P2", "column", [15, 1.5, 18.6], [15, 1.5, 24], ["base at 18.6 ft"], "HSS4X4X1/4"),   # fixed beside the beam: the set gives it no base
-           M("P3", "column", [40, 5, 19], [40, 5, 30], ["base at 19 ft"])]                   # on a stem wall up at the framing: a base plate is printed
+           M("P3", "column", [40, 5, 19], [40, 5, 30], ["base at 19 ft"]),                   # on a stem wall up at the framing: a base plate is printed
+           M("J1", "column", [60, 0, 0], [60, 0, 10], ["base at 0 ft (inferred slab)"], "W8X18")]   # a jamb at grade: the reading gives it no base
 READING = {"columns": [{"X_ft": 0, "Y_ft": 0, "base_plate": {"mark": "BP1", "size_printed": 'PL 1" x 12" x 12"'}, "anchor_rods": '(4) 1" dia.'},
                        {"X_ft": 30, "Y_ft": 0, "base_plate": {"mark": "BP1", "size_printed": 'PL 1" x 12" x 12"'}},
                        {"X_ft": 0, "Y_ft": 8, "base_plate": {"mark": "BP1", "size_printed": 'PL 1" x 12" x 12"'}},
                        {"X_ft": 15, "Y_ft": 0, "base_plate": {"mark": None, "size_printed": 'PL 1/2" x 8" x 8"'}, "anchor_rods": None},
                        {"X_ft": 15, "Y_ft": 1.5, "base_plate": None, "anchor_rods": None},
-                       {"X_ft": 40, "Y_ft": 5, "base_plate": {"mark": "BP2", "size_printed": 'PL 3/4" x 10" x 10"'}}]}
+                       {"X_ft": 40, "Y_ft": 5, "base_plate": {"mark": "BP2", "size_printed": 'PL 3/4" x 10" x 10"'}},
+                       {"X_ft": 60, "Y_ft": 0, "base_plate": None, "anchor_rods": None}]}
 
 
 class WhereAStackStarts(unittest.TestCase):
@@ -46,8 +48,10 @@ class WhereAStackStarts(unittest.TestCase):
         self.assertEqual({k: S[k]["a"] for k in ("P1", "P2")}, {"P1": {"support": "B1", "kind": "member"}, "P2": {"support": None, "kind": "free"}})
         self.assertEqual((S["P4"]["a"]["kind"], S["P4"]["a"]["support"] in ("B3", "B4")), ("member", True))   # up in the framing a member end holds a post
         self.assertEqual(S["P5"]["a"], {"support": None, "kind": "free"})                          # the rail hangs on the post, not the post on the rail
-        self.assertTrue(all("a" not in S.get(k, {}) for k in ("C1", "C2", "C3", "P3")))            # on a base: C1 although a beam ends at its foot
-        self.assertEqual(sorted((h["name"], h["state"]) for h in self.J("data/hanging.json") if h["kind"] == "column"), [("P2", "unreached"), ("P5", "unreached")])
+        self.assertTrue(all("a" not in S.get(k, {}) for k in ("C1", "C2", "C3", "C4", "P3")))      # on a base: C1 although a beam ends at its foot; C4 by its own flag
+        self.assertEqual(S["J1"]["a"], {"support": None, "kind": "free"})                          # low, nothing under it, no base in the reading: listed
+        self.assertEqual(sorted((h["name"], h["state"]) for h in self.J("data/hanging.json") if h["kind"] == "column"),
+                         [("J1", "unreached"), ("P2", "unreached"), ("P5", "unreached")])
 
     @unittest.skipUnless(os.path.exists(os.path.join(conn_plan.DB, "Connections_Defaults.csv")), "the connection database is not in this checkout")
     def test_rods_only_on_a_base_and_nothing_on_neither(self):
@@ -57,7 +61,7 @@ class WhereAStackStarts(unittest.TestCase):
         self.assertEqual(sorted(plates), ["C1", "C2", "C3", "C4", "P1", "P3", "P4"])
         self.assertEqual((plates["C1"]["anchors"]["n"], plates["P3"]["anchors"]["n"], plates["P1"]["anchors"], plates["P1"]["t_in"]), (4, 4, None, 0.5))
         self.assertIn("bearing plate on B1: no anchor rods", plates["P1"]["flags"][0])
-        self.assertEqual(self.J("data/conn_reasons.json")["counts"].get("column start on neither a base nor a member: nothing placed"), 2)   # P2 and P5
+        self.assertEqual(self.J("data/conn_reasons.json")["counts"].get("column start on neither a base nor a member: nothing placed"), 3)   # P2, P5 and J1
 
 
 if __name__ == "__main__":

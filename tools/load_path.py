@@ -41,6 +41,7 @@ import sys
 REACH, Z_BAND, NODE = 2.0, 1.5, 0.5            # ft: plan reach to a joist or misc member, height band, brace work point
 COL_TOL, BEAM_TOL, Z_TOL, DEPTH = 0.75, 0.6, 1.0, 1.5      # as tools/supports.py; DEPTH: a member whose size is not in the table
 BRACE_TOL, BRACE_Z, RISE = 1.0, 3.0, 1.0       # as tools/supports.py: a brace ends at a work point off the member; a prop rises
+WALL = "bears on a wall read off the foundation plan (tools/walls.py)"
 OUTSIDE = re.compile(r"\b(walls?|precast|masonry|cmu|concrete|embeds?|piers?|slab|foundation|grade beam)\b", re.I)
 MARKED = re.compile(r"cantilever|\bcant\b|moment conn", re.I)    # the reader's words for a member fixed at its support
 BEARS = re.compile(r"bearing|seat|embed|post|beam|column|hanger|stringer|girder|frame", re.I)      # a misc part that carries a member end
@@ -76,12 +77,17 @@ def under(cells, p, lo, hi, skip=()):
     return [n for _, n in sorted(out)]
 
 
-def solve(members, recs, joists=(), misc=(), depth_ft=lambda size: DEPTH, recorded=lambda m: None, trace=None):
+def solve(members, recs, joists=(), misc=(), depth_ft=lambda size: DEPTH, recorded=lambda m: None, trace=None, walls=None):
     """({name: ("held", None) | ("first cause", why) | ("dependent", the first cause it hangs on)}, {accepted class: ends},
     (ends found on a column that data/supports.json does not record, recorded supports dropped as too far off in
     height)). recorded(member): the reason on record for a free
     end, or None. Inside, an end is ("on", holders), ("ok", accepted class) or ("none", why); trace, when given, is filled
     with them. A member in a ring carries the ring's name as a third item."""
+    wall_runs, wall_tol = (walls or {}).get("walls") or [], (walls or {}).get("tol_ft", 1.0)
+
+    def on_wall(p):                                                 # an end on a wall line of the foundation plan that carries steel
+        import walls as W
+        return any(W.on(w, p, wall_tol) for w in wall_runs)
     by = {m["name"]: m for m in members}
     placed = [j for j in joists if "p0" in j]
     depth = lambda j: max(j["depth_in"] if isinstance(j["depth_in"], list) else [j["depth_in"]]) / 12
@@ -153,6 +159,7 @@ def solve(members, recs, joists=(), misc=(), depth_ft=lambda size: DEPTH, record
                        else ("ok", "cantilever marked by the reader") if MARKED.search(note(m)) or MARKED.search(why)
                        else ("ok", "bears outside the model: a word in the reader's note") if OUTSIDE.search(note(m))
                        else ("ok", "bears outside the model: the reason tools/supports.py records") if why
+                       else ("ok", WALL) if on_wall(p)
                        else ("none", f"{m['kind']} end on nothing"))
         ends[m["name"]] = out
     for q, name in (x for v in pcells.values() for x in v):         # a prop is as good as what the brace's other end stands on
@@ -173,7 +180,8 @@ def solve(members, recs, joists=(), misc=(), depth_ft=lambda size: DEPTH, record
         own, out = "joist " + j["id"], []
         for p in (j["p0"], j["p1"]):
             h = under(gcells, p, depth(j) + 1, 1, skip=(own,))
-            out.append(("on", tuple(h)) if h else ("ok", "on miscellaneous steel") if under(mcells, p, depth(j) + 1, 1) else ("none", f"{j['kind']} end on nothing"))
+            out.append(("on", tuple(h)) if h else ("ok", "on miscellaneous steel") if under(mcells, p, depth(j) + 1, 1)
+                       else ("ok", WALL) if on_wall(p) else ("none", f"{j['kind']} end on nothing"))
         ends[own] = out
     if trace is not None:
         trace.update(ends)
@@ -259,7 +267,7 @@ def main(sd):
     except (ImportError, OSError):
         depth = lambda size: DEPTH
     recorded = lambda m: (lambda w: None if w == "open: check" else w)(supports.why_free(m))     # the reason supports.py records for a free member
-    status, accepted, seated = solve(members, J("data/supports.json"), joists, J("data/misc_members.json", []), depth, recorded)
+    status, accepted, seated = solve(members, J("data/supports.json"), joists, J("data/misc_members.json", []), depth, recorded, walls=J("data/walls.json"))
     info = {m["name"]: (m["kind"], str(m.get("level") or m["kind"])) for m in members}
     info.update({"joist " + j["id"]: (j["kind"], str(j["level"])) for j in joists})
     by_level, rings = collections.defaultdict(collections.Counter), collections.defaultdict(list)

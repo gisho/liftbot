@@ -28,6 +28,9 @@ channel of a pair (2-C8X11.5); on a metric set (config "units") the nearest tabl
 the set's own designation, and the Pset "body" says the body is a stand-in for display.
 The set's own file (out/model.ifc) also writes check/ifc.json {elements by class, no_body by reason, stand_ins by kind,
 storeys, welds_counted}: tools/gate.py counts it and tools/regress.py replays it. tools/ifc_check.py reads the file back.
+Concrete under the column bases the set gives evidence for (steel_viewer.concrete_bases, when the connection files exist)
+is written as IfcFooting, ObjectType "column base (symbol)": a block for display, its Pset says no size is read and it is
+not in the estimate.
 Storeys: one per model level at its lowest frame member end; members without a level go to a "Frame" storey; connection
 pieces go to their member's storey; misc members go to their level's storey when the frame has it, else to "Frame";
 misc mesh pieces carry no level and go to "Frame".
@@ -131,6 +134,9 @@ def export(set_dir, out=None, shapes=None):
     members, meshes = members + misc, meshes + misc_meshes + joist_meshes
     import joists
     import steel_viewer
+    bases = steel_viewer.column_bases(set_dir, [m for m in members if not m.get("misc")])[0] if has_conn else []    # concrete under evidenced bases
+    wall_meshes = J("wall_meshes.json") if has("wall_meshes.json") else []       # tools/walls.py: walls that carry steel, symbols
+    meshes = meshes + bases + wall_meshes
     mirror = steel_viewer.left_handed(set_dir)
     if mirror:                                              # as the viewer: page y down with X right is seen from above
         members = [dict(m, p0=[m["p0"][0], -m["p0"][1], m["p0"][2]], p1=[m["p1"][0], -m["p1"][1], m["p1"][2]]) for m in members]
@@ -274,6 +280,13 @@ def export(set_dir, out=None, shapes=None):
                           "depth_in": d if not isinstance(d, list) else f"{d[0]:g} to {d[1]:g}", "seat": joist.get("seat"),
                           "sheet_page": joist["page"], "source": joist["source"], "flags": joist.get("flag"),
                           "body": "two chords for display: counted, not weighed"}, None
+        elif r.get("layer") == "foundations":                  # steel_viewer.concrete_bases: a symbol, as the viewer draws it
+            wall = r["name"].startswith("concrete wall")        # tools/walls.py: a wall line off the foundation plan, to the steel it carries
+            mem = None if wall else r["name"][len("concrete base under "):].split(" (symbol", 1)[0]
+            e = f.create_entity("IfcWall" if wall else "IfcFooting", GlobalId=gid(("wall " if wall else "footing ") + r["name"]),
+                                ObjectType="bearing wall (symbol)" if wall else "column base (symbol)", PredefinedType="USERDEFINED", **common)
+            props = {"member": mem, "body": ("symbol for display: a wall line on the foundation plan, drawn to the steel that bears on it; its height, openings and joints are not read; "
+                                             "concrete, not in the estimate") if wall else "symbol for display: no pier or footing size is read; concrete, not in the estimate"}
         elif misc_r:
             e = f.create_entity("IfcRailing" if kind == "rail" else "IfcBuildingElementProxy", GlobalId=gid("misc " + r["name"]),
                                 ObjectType=kind, PredefinedType="USERDEFINED", **common)
@@ -331,7 +344,7 @@ def export(set_dir, out=None, shapes=None):
     if os.path.abspath(out) == os.path.join(set_dir, "out", "model.ifc"):     # the set's own file: the gate and the replay read this
         os.makedirs(os.path.join(set_dir, "check"), exist_ok=True)
         json.dump({"file": "out/model.ifc", "elements": dict(sorted(kinds.items())), "no_body": dict(sorted(no_body.items())),
-                   "stand_ins": dict(sorted(stand_ins.items())), "counted_not_drawn": {k: v for k, v in not_drawn.items() if v}, "storeys": len(storeys), "welds_counted": len(welds), "mirrored_y": mirror},
+                   "stand_ins": dict(sorted(stand_ins.items())), "counted_not_drawn": {k: v for k, v in not_drawn.items() if v}, "display_only": {k: n for k, n in (("concrete base symbols", len(bases)), ("wall symbols", len(wall_meshes))) if n}, "storeys": len(storeys), "welds_counted": len(welds), "mirrored_y": mirror},
                   open(os.path.join(set_dir, "check", "ifc.json"), "w"), indent=1)
     return out
 

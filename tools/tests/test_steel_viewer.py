@@ -33,3 +33,29 @@ class ConcreteBases(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BasesInTheFile(unittest.TestCase):
+    def test_the_ifc_holds_the_same_block_as_a_footing_and_the_read_back_expects_it(self):
+        import json, tempfile
+        import ifc_check, ifc_export, ifcopenshell, ifcopenshell.util.element
+        S = lambda t, k, d, bf, tw, tf, w: {"type": t, "kind": k, "d": d, "bf": bf, "tw": tw, "tf": tf, "lb_ft": w}
+        shapes = {"HSS6X6X3/8": S("HSS", "box", 6.0, 6.0, 0.349, 0.349, 27.48)}
+        sd = tempfile.mkdtemp()
+        for d in ("data", "skel"):
+            os.makedirs(os.path.join(sd, d))
+        col = dict(COL("C1", 0.0, 0.0, 12.0), level=None, collection="Columns", src={}, flags=[])
+        for name, obj in (("data/model_members_display.json", [col]), ("data/model_members.json", [col]), ("data/conn_meshes.json", []),
+                          ("data/connections.json", {"plates": [], "welds": [], "bolts": []}), ("data/supports.json", {}),
+                          ("data/conn_plan.json", {"base_plates": [PLATE("C1", "PL-1 PL 1 x 12 x 14 (printed)")]}), ("skel/columns.json", {"columns": []})):
+            with open(os.path.join(sd, name), "w") as f:
+                json.dump(obj, f)
+        ifc_export.export(sd, shapes=dict(shapes))
+        f = ifcopenshell.open(os.path.join(sd, "out", "model.ifc"))
+        foot = f.by_type("IfcFooting")
+        self.assertEqual([e.Name.split(" (")[0] for e in foot], ["concrete base under C1"])
+        self.assertIn("not in the estimate", ifcopenshell.util.element.get_psets(foot[0])["SteelTakeoff"]["body"])
+        self.assertEqual(json.load(open(os.path.join(sd, "check", "ifc.json")))["display_only"], {"concrete base symbols": 1})
+        out = ifc_check.check(sd, shapes=dict(shapes))
+        self.assertFalse(ifc_check.failed(out), out)
+        self.assertEqual(out["geometry"]["checked"], 2)                           # the column and its block, each on its mesh
