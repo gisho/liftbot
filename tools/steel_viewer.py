@@ -3,8 +3,13 @@
 Members go on the "frame" layer, connection plates (data/conn_meshes.json from tools/connections.py) on "connections",
 misc steel (data/misc_meshes.json from tools/misc_steel.py, when present) on "misc", joists (data/joist_meshes.json from
 tools/joists.py, when present) on "joists", so the viewer can switch them separately. With connections the members come from data/model_members_display.json (trimmed to the support faces);
-without, from model_members.json (work point to work point). Display only: the set passes draw_as(size) -> an AISC
-designation for the section shape (metric sets, sizes missing from the table).
+without, from model_members.json (work point to work point). The section drawn is build3d.drawn_size's (the set's config
+"draw_as" map, a pair of channels as one, the nearest table section on a metric set), the same as the IFC step's.
+usage: python3 tools/steel_viewer.py <set_dir> [version]   (config "viewer": {"id", "title", "folder"}; a set may still call
+write() from its own launcher).
+Concrete under the column bases goes on "foundations" (concrete_bases): a block under each column stack the support
+check takes as standing on a base, where the set gives evidence of one. It is a symbol for the picture: no reading
+holds a pier or footing size, nothing is written to data/, and the estimate, the IFC and the checks never see it.
 """
 import json
 import os
@@ -30,21 +35,62 @@ def left_handed(set_dir):
     return False
 
 
+MARGIN_IN, DEPTH_IN = 6.0, 24.0                                  # the symbol: this far past the base plate all round, this deep
+
+
+def concrete_bases(members, plan, supports, given):
+    """Concrete under column bases, for display only -> (viewer records on "foundations", [(column, why)] not drawn).
+    A block goes under the lowest piece of a column stack that tools/supports.py roots (no entry in supports), has a base
+    plate in the connection plan that is not a bearing plate on a beam, and has evidence of a base: the plate's size is
+    printed (not the database's), or the column reading gives that column a plate or rods (given: plan points rounded to
+    0.1 ft). The rest are listed, not drawn: a block under a foot that only its height calls a base would show the
+    assumption as if it were read. The block follows the plate: MARGIN_IN wider all round, DEPTH_IN deep, top under the plate."""
+    import connections as C
+    low = {}
+    for c in (m for m in members if m["kind"] == "column"):
+        key = (round(c["p0"][0], 1), round(c["p0"][1], 1))
+        if key not in low or c["p0"][2] < low[key]["p0"][2]:
+            low[key] = c
+    plates = {b["column"]: b for b in plan.get("base_plates", []) if not b.get("axis")}
+    records, listed = [], []
+    for key, c in sorted(low.items()):
+        if c["name"] in supports:                                    # starts on steel, or on neither: not a base
+            continue
+        b = plates.get(c["name"])
+        if not b:
+            listed.append((c["name"], "no base plate in the connection plan"))
+            continue
+        if any("database Column B" in f for f in b.get("flags", [])) and not given.get(key):
+            listed.append((c["name"], "base plate from the database and the column reading names no plate or rods"))
+            continue
+        u, v = ([1.0, 0, 0], [0, 1.0, 0]) if c.get("web") == "x" else ([0, 1.0, 0], [1.0, 0, 0])   # as the plate: N along the column depth
+        top = c["p0"][2] - b["t_in"] / 12
+        vs, fs = C.box([c["p0"][0], c["p0"][1], top - DEPTH_IN / 24], u, v, [0, 0, 1.0], b["N_in"] + 2 * MARGIN_IN, b["B_in"] + 2 * MARGIN_IN, DEPTH_IN)
+        records.append({"name": f"concrete base under {c['name']} (symbol: size not read, not in the estimate)", "collection": "Concrete (display only)",
+                        "kind": "mesh", "layer": "foundations", "verts": [x for q in vs for x in q], "faces": fs})
+    return records, listed
+
+
 def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connections=False):
     import build3d
     import joists
     name = "model_members_display.json" if connections else "model_members.json"
     members = json.load(open(os.path.join(set_dir, "data", name)))
+    J = lambda rel: json.load(open(os.path.join(set_dir, rel))) if os.path.exists(os.path.join(set_dir, rel)) else None
+    plan, held, sched = J("data/conn_plan.json"), J("data/supports.json"), J("skel/columns.json") or {}
+    given = {(round(x["X_ft"], 1), round(x["Y_ft"], 1)): bool(x.get("base_plate") or x.get("anchor_rods")) for x in sched.get("columns") or []
+             if isinstance(x.get("X_ft"), (int, float)) and isinstance(x.get("Y_ft"), (int, float))}                  # as tools/supports.py reads it
+    bases, no_base = concrete_bases(members, plan, held, given) if connections and plan and held is not None else ([], [])
     mirror = left_handed(set_dir)                                 # page y down with X right: show it as seen from above
     if mirror:
         members = [dict(m, p0=[m["p0"][0], -m["p0"][1], m["p0"][2]], p1=[m["p1"][0], -m["p1"][1], m["p1"][2]]) for m in members]
     shapes = build3d.load_shapes()
-    cfg = os.path.join(set_dir, "config.json")                    # "draw_as": {size: rolled size}, as tools/ifc_export.py reads it
-    stand_in = (json.load(open(cfg)).get("draw_as") or {}) if os.path.exists(cfg) else {}
+    cfg = os.path.join(set_dir, "config.json")                    # "draw_as" and "units": build3d.drawn_size, as the IFC step draws
+    config = json.load(open(cfg)) if os.path.exists(cfg) else {}
     records, skipped = [], []
     for m in members:
-        size = draw_as(stand_in.get(m["size"], m["size"])) if m["size"] else None
-        if not size or build3d.norm(size) not in shapes:
+        size = build3d.drawn_size(draw_as(m["size"]), shapes, config)[0] if m["size"] else None
+        if not size:
             chords = joists.member_mesh(m)                           # a joist girder in the frame: on "joists", the app weighs "frame"
             if chords:
                 records.append(({k: chords[k] for k in ("name", "collection", "kind", "verts", "faces")}, "joists"))
@@ -56,8 +102,9 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
                          "verts": [c for p in v for c in p], "faces": f}, "frame"))
     misc = os.path.join(set_dir, "data", "misc_meshes.json")      # tools/misc_steel.py, layer misc
     joists = os.path.join(set_dir, "data", "joist_meshes.json")   # tools/joists.py, layer joists
-    for path in ([os.path.join(set_dir, "data", "conn_meshes.json")] if connections else []) + [p for p in (misc, joists) if os.path.exists(p)]:
-        for r in json.load(open(path)):
+    paths = ([os.path.join(set_dir, "data", "conn_meshes.json")] if connections else []) + [p for p in (misc, joists) if os.path.exists(p)]
+    for rows in [json.load(open(path)) for path in paths] + [bases]:
+        for r in rows:
             layer = r.pop("layer", "connections")                    # plates and bolts: connections; weld beads: welds
             if mirror:
                 v = r["verts"]
@@ -86,4 +133,18 @@ def write(set_dir, version, exp_id, title, folder, draw_as=lambda s: s, connecti
     print(f"{len(records)} elements ({sum(1 for _, l in records if l == 'connections')} connection plates, "
           f"{sum(1 for _, l in records if l == 'joists')} joists) -> {path} "
           f"({os.path.getsize(path) // 1024} KB); not drawn {len(skipped)}: {Counter(skipped).most_common(5)}")
+    if bases or no_base:
+        print(f"concrete bases drawn {len(bases)} (symbols on the foundations layer: display only) | column feet taken as on a base with none drawn "
+              f"{len(no_base)}: {dict(Counter(w for _, w in no_base))} {[n for n, _ in no_base][:8]}")
     return path
+
+
+if __name__ == "__main__":                                        # python3 tools/steel_viewer.py <set_dir> [version]
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    sd = os.path.abspath(sys.argv[1])
+    v = (json.load(open(os.path.join(sd, "config.json"))).get("viewer") or {}) if os.path.exists(os.path.join(sd, "config.json")) else {}
+    if not {"id", "title", "folder"} <= set(v):
+        sys.exit('config.json needs "viewer": {"id": "18_NAME", "title": "...", "folder": "name"}')
+    sys.path.insert(0, TOOLS)
+    write(sd, sys.argv[2] if len(sys.argv) > 2 else "v01", v["id"], v["title"], v["folder"], connections=os.path.exists(os.path.join(sd, "data", "conn_meshes.json")))

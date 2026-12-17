@@ -157,6 +157,12 @@ class PrintedRules(unittest.TestCase):
         self.assertEqual((kinds.count("continuity plates"), kinds.count("flange plates"), kinds.count("stiffeners")), (4, 1, 2))
 
 
+    def test_a_web_end_named_twice_keeps_the_plates_the_first_naming_placed(self):
+        plan = self.run_plan(web_tab=WEB, flange_plates=[{"at": [[2, 3, 20], [3, 2, 20]], "into": "web", "add_t_in": 0.25}])   # two points beside C1
+        tab = {(t["member"], t["end"]): t for t in plan["tabs"]}["BX", "a"]
+        self.assertEqual((tab["column_plates"]["kind"], len(tab["column_plates"]["z_in"])), ("flange plates", 2))     # was: popped on the second pass
+        self.assertFalse([f for f in tab["flags"] if "stand in" in f])
+
     def test_moment_marks_by_case(self):
         marks = [[0, 1, 20], [0, 1.3, 20], [1, 0, 20], [10, 1, 20], [50, 50, 20]]                 # BY a twice, BX a, BG a, nothing
         plan = self.run_plan(members(braces=False, extra=[GIRT]), web_tab=WEB, moment_ends=dict(MOMENT, marks=marks))

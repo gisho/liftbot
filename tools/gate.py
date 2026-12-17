@@ -11,7 +11,7 @@ Groups: unsized and unweighed members, not counted rows by reason, piece checks 
 without a joint, ends with no tab by reason, plate flags by text, plates over HEAVY times the typical weight of their
 kind, joist ends on no member, joists not drawn / not counted / flagged, ends in no plane and tops off the plane, hanging
 members by state, callout sweep lists, end tags on no member, reader geometry checks, member flags by text, misc rows
-with a flag (one group: the readers' own words), misc questions, and the load path's first causes, dependents and accepted ends by class (tools/load_path.py). Flag texts the tools write are grouped up to their first
+with a flag (one group: the readers' own words), misc questions, and the load path's first causes, dependents and accepted ends by class (tools/load_path.py). The IFC: not written, members with no body by reason, bodies that are stand-ins by kind (check/ifc.json), and what tools/ifc_check.py found reading the file back. Flag texts the tools write are grouped up to their first
 ':' or '(' with numbers replaced by N.
 usage: python3 tools/gate.py <set_dir>      (exit 1 when a group is open or reopened)
 """
@@ -91,8 +91,33 @@ def groups(sd):
     for r in lp.get("first_causes") or []:
         g["load path: " + r["why"]] += 1
     g["load path: dependents of a first cause"] = len(lp.get("dependents") or [])
+    g["load path: beam ends over a column that the support check puts on another member"] = lp.get("ends_on_a_column_not_in_supports") or 0
+    g["load path: recorded supports too far away in height"] = lp.get("recorded_supports_too_far_in_height") or 0
     for k, v in (lp.get("accepted") or {}).items():
         g["load path, accepted: " + k] = v
+    misc_dir = os.path.join(sd, "misc")                                    # a step that did not run leaves no file, and no group: say so
+    read = [f for f in (os.listdir(misc_dir) if os.path.isdir(misc_dir) else []) if f.endswith(".json") and f not in ("prelist.json", "groups.json")]
+    built = J("data/misc_estimate.json") is not None
+    g["misc steel: read, not built (tools/misc_steel.py refused or did not run)"] = int(bool(read) and not built)
+    g["misc steel: listed, not read"] = int(os.path.exists(os.path.join(misc_dir, "prelist.json")) and not read)
+    g["joists: configured, not built"] = int(bool((J("config.json") or {}).get("joists")) and J("data/joists.json") is None)
+    g["estimate: no summary file (check/estimate.json) for the replay and this gate"] = int(J("data/model_members.json") is not None and not est)
+    ifc, chk = J("check/ifc.json"), J("check/ifc_check.json") or {}        # tools/ifc_export.py and tools/ifc_check.py: the 3D deliverable
+    g["ifc: not written"] = int(ifc is None and J("data/model_members.json") is not None)
+    for k, v in ((ifc or {}).get("no_body") or {}).items():
+        g["ifc: no body: " + norm(k)] += v
+    for k, v in ((ifc or {}).get("stand_ins") or {}).items():
+        g["ifc: body is a stand-in: " + k] = v
+    for k, v in ((ifc or {}).get("counted_not_drawn") or {}).items():
+        g["ifc: counted in the estimate, not drawn: " + k] = v
+    g["ifc check: not run on the file"] = int(ifc is not None and not chk)
+    for label, n in (("no file", int(bool(chk.get("missing_file")))), ("names missing from the file", (chk.get("names") or {}).get("missing_n", 0)),
+                     ("names in the file and not in the data", (chk.get("names") or {}).get("extra_n", 0)),
+                     ("bodies that do not tessellate", (chk.get("geometry") or {}).get("did_not_tessellate_n", 0)),
+                     ("bodies off the viewer mesh", (chk.get("geometry") or {}).get("off_n", 0)),
+                     ("elements in no storey", (chk.get("structure") or {}).get("in_no_storey", 0)),
+                     ("schema errors", (chk.get("validation") or {}).get("errors", 0))):
+        g["ifc check: " + label] = n
     return {k: v for k, v in g.items() if v}
 
 
@@ -105,6 +130,9 @@ def main(sd):
         e = told.get(name)
         out[name] = {"count": n, "status": "open" if not e else "explained" if e.get("count") == n else "reopened",
                      **({"why": e["why"], "explained_count": e.get("count")} if e else {})}
+    for name, e in told.items():                                              # explained once, and now no check reports it at all
+        if name not in out:
+            out[name] = {"count": 0, "status": "reopened", "why": e.get("why", ""), "explained_count": e.get("count")}
     totals = {k: json.load(open(os.path.join(sd, "check", f))) for k, f in (("estimate", "estimate.json"), ("estimate_base", "estimate_base.json"))
               if os.path.exists(os.path.join(sd, "check", f))}
     os.makedirs(os.path.join(sd, "check"), exist_ok=True)

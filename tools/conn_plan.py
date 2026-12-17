@@ -271,7 +271,7 @@ def main(sd):
             if not any(c == name and abs(zp - z2) < 0.125 and (w is None or who is None or w == who) for c, w, z2, _, _ in taken):
                 taken.append((name, who, zp, rule.get("perp_gap_in"), tp))
                 zs.append(round(zz, 3))
-        if not zs and into == "web" and tab.pop("column_plates", None):
+        if not zs and into == "web" and (tab.get("column_plates") or {}).get("kind") == "stiffeners" and tab.pop("column_plates", None):
             tab["flags"] = tab["flags"] + ["the column's continuity plates at the beam flanges stand in for the extended plate's stiffeners"]
         if zs:
             w, past = round((cs["bf"] - cs["tw"]) / 2, 3), "; the part past the flange tips and its taper are not counted" if into == "web" else ""

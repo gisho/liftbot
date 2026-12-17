@@ -59,7 +59,7 @@ import connections as C  # noqa: E402
 import elevations  # noqa: E402
 
 LABEL = r"^(\d+CJ\d+[A-Z]?|J-?\d+[A-Z]?|\d+(?:KCS|K|DLH|LH)\d+[A-Z]?)\b"
-GIRDER = r"^(\d+G\d+N[\d.]+K?)\b"
+GIRDER = r"^(\d+[VB]?G\d+N[\d.]+[KF]?)(?![\w.])"          # 48G8N13.2K, 60VG12N8.4K, 48BG8N13.2K, 48G8N13.2F
 W_TOL, ON_PT, TICK, END_PT, MIN_FT, MAX_FT, TYP_PT = 0.05, 8.0, (2.0, 9.5), 30.0, 5.0, 120.0, 45.0
 BREAK_FT, CLEAR_FT = 4.0, 3.0                      # a break in a joist line: this short, and this far inside the joist beside it
 CROSS_FT = 2.0                                     # a crossing counts when it is this far inside both lines
@@ -549,6 +549,9 @@ def main(sd, out_path=None):
             for key in ("depth_in", "type", "lb_ft", "seat"):
                 if (sched.get(spell(j["designation"])) or {}).get(key) is not None:
                     j[key] = sched[spell(j["designation"])][key]
+        counted = {spell(j["designation"]) for j in rows}       # a scheduled joist nobody counted: lines not configured, or a label not read
+        skipped += [{"id": f"schedule {d}", "page": None, "why": "in the joist schedule, none counted (config joists.lines or girders not set for its sheet?)"}
+                    for d in sorted(sched) if d not in counted]
     not_drawn = place(S, rows)
     twice = one_joist(rows)
     meshes = [joist_mesh(j) for j in rows if "p0" in j]

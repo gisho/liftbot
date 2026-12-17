@@ -8,7 +8,8 @@ each step compares the files it wrote with the set's files.
 Recipe: <set>/regress.json {"steps": [[script, arg, ...], ...]}; "{tools}" is this folder, "{set}" the work copy (a set's
 own scripts are copied with it: "{set}/agents/x.py"; where they find tools/ and manuals/ by a relative path, give a work dir
 at the set's depth, experiments/<run>/<set>). Without it: STEPS below. Not replayed: the once-only steps (stage,
-misc_prelist), the reader workflows, the viewer (it writes the shared index) and the IFC.
+misc_prelist), the reader workflows and the viewer (it writes the shared index). The IFC step is replayed through its
+check/ifc.json (what it wrote, by class, and what has no body).
 Each differing file carries a hint from dates: the step's script (or a module it imports) is newer than the set's file =
 probably stale, run the step on the set; older = a step missing from the recipe, another input, or a hand edit. On a set
 older than every tool the hint says stale for everything: look at what differs. Files no step wrote are listed (they are
@@ -28,8 +29,8 @@ import sys
 import time
 
 TOOLS = os.path.dirname(os.path.abspath(__file__))
-STEPS = [["{tools}/" + t + ".py", "{set}"] for t in ("assemble", "supports", "elevations", "end_tags", "joists", "conn_plan", "connections",
-                                                       "conn_check", "callout_sweep", "misc_steel", "estimate", "load_path")]
+STEPS = [["{tools}/" + t + ".py", "{set}"] for t in ("assemble", "column_webs", "assemble", "supports", "elevations", "end_tags", "joists", "conn_plan", "connections",
+                                                       "conn_check", "callout_sweep", "misc_steel", "estimate", "load_path", "ifc_export")]
 WATCH = ("data", "check", "verify")                                    # where steps write what is compared (out/*.xlsx is not: binary)
 
 
@@ -114,6 +115,8 @@ def main(sd, work):
                "wrote": wrote, "differs": [], "new": [], "last_line": (run.stdout.strip().splitlines() or [""])[-1][:400]}
         if run.returncode:
             row["error"] = (run.stderr.strip().splitlines() or [""])[-1][:300]
+        row["crashed"] = bool(run.returncode and "Traceback" in run.stderr)     # exit 1 with no traceback is a check's own verdict
+        row["deleted"] = sorted(f for f in before if f not in after)            # the old file would otherwise stand in, unjudged
         writer.update({f: row for f in wrote})                           # a file several steps rewrite is judged as its last writer left it
         report.append(row)
     for f, row in sorted(writer.items()):
@@ -132,12 +135,18 @@ def main(sd, work):
               + ("" if not row["exit"] else f"  ERROR {row['error']}" if row["error"] else f"  (its own verdict: {row['last_line'][:90]})"))
         for d in row["differs"]:
             print(f"    {d['file']}: {d['how']}\n      {d['hint']}")
+        for f in row["deleted"]:
+            print(f"    {f}: deleted by this step")
         del row["script"]
     idle = collections.Counter(re.sub(r"\d+", "N", f) for f in state(work) if f not in writer)
     print("not replayed (no step wrote them): " + ", ".join(f"{k} x{n}" if n > 1 else k for k, n in sorted(idle.items())))
     json.dump(report, open(os.path.join(work, "regress_report.json"), "w"), indent=1)
-    print(f"{differs} files differ from {sd}" if differs else f"every replayed file is identical to {sd}")
-    sys.exit(1 if differs else 0)
+    crashed, deleted = [r["step"] for r in report if r["crashed"]], sum(len(r["deleted"]) for r in report)
+    if crashed or deleted:
+        print(f"NOT a clean replay: {len(crashed)} steps crashed {crashed}, {deleted} files deleted; what they would have written was not compared")
+    print(f"{differs} files differ from {sd}" if differs else f"every replayed file is identical to {sd}" if not (crashed or deleted)
+          else f"no written file differs from {sd}")
+    sys.exit(1 if differs or crashed or deleted else 0)
 
 
 if __name__ == "__main__":

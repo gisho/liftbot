@@ -93,7 +93,12 @@ def spans(pdf, page):
 
 def main(sd):
     conf = json.load(open(os.path.join(sd, "config.json")))
-    cfg = conf["end_tags"]
+    cfg = conf.get("end_tags")
+    if not cfg:                                               # a set that prints no force tags: nothing to read, the later steps go on
+        json.dump({}, open(os.path.join(sd, "data", "end_tags.json"), "w"), indent=0)
+        json.dump([], open(os.path.join(sd, "data", "end_tags_orphans.json"), "w"), indent=0)
+        print("no end_tags in config.json: no force tags read")
+        return
     tag = re.compile(cfg["regex"])
     views = load_views(sd)
     split = cfg.get("view_split_y", {})

@@ -67,7 +67,10 @@ def read_outline(segs, x, y, d_pt, bf_pt):
 
 def main(sd):
     conf = json.load(open(os.path.join(sd, "config.json")))
-    cfg = conf["column_symbols"]
+    cfg = conf.get("column_symbols")
+    if not cfg:
+        print("no column_symbols in config.json: web directions stay as the column reading gives them")
+        return
     views = ET.load_views(sd)
     shapes = build3d.load_shapes()
     plan_path = os.path.join(sd, "data", "conn_plan.json")

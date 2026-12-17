@@ -12,6 +12,7 @@ import math
 import os
 import re
 import sys
+from fractions import Fraction
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.normpath(os.path.join(HERE, ".."))
@@ -61,6 +62,59 @@ def norm(size):
     return s
 
 
+WALL_MM = {3.2: "1/8", 4.8: "3/16", 6.4: "1/4", 7.9: "5/16", 8.0: "5/16", 9.5: "3/8", 11.0: "7/16", 12.7: "1/2", 13.0: "1/2", 15.9: "5/8"}
+
+
+def nearest_aisc(size, shapes):
+    """Nearest table designation for a metric one, or None: W460X52 (depth mm x kg/m; also C and MC) by depth then weight,
+    HSS203X152X9.5 by its sides to the half inch and its wall, HSS168\u00d8X6.4 (round) by diameter then wall."""
+    s = re.sub(r"\s+", "", size.upper().replace("\u00d7", "X"))
+    m = re.match(r"(W|C|MC)(\d+)X([\d.]+)$", s)
+    if m:
+        fam, d_in, lb = m.group(1), round(int(m.group(2)) / 25.4), float(m.group(3)) * 0.671969
+        for d in (d_in, d_in + 1, d_in - 1):
+            cands = [k for k in shapes if re.fullmatch(rf"{fam}{d}X[\d.]+", k)]
+            if cands:
+                return min(cands, key=lambda k: abs(float(k.split("X")[1]) - lb))
+        return None
+    m = re.match(r"HSS([\d.]+)\u00d8X([\d.]+)$", s)
+    if m:
+        od, t = float(m.group(1)) / 25.4, float(m.group(2)) / 25.4
+        cands = [(k, float(k[3:].split("X")[0]), float(k.split("X")[1])) for k in shapes if re.fullmatch(r"HSS\d+\.\d+X0\.\d+", k)]
+        return min(cands, key=lambda c: (abs(c[1] - od), abs(c[2] - t)))[0] if cands else None
+    m = re.match(r"HSS([\d.]+)X([\d.]+)(?:X([\d.]+))?$", s)
+    if m:
+        b, h = (round(float(v) / 25.4 * 2) / 2 for v in m.groups()[:2])
+        wall = WALL_MM.get(float(m.group(3)), "3/8") if m.group(3) else "3/8"
+        fmt = lambda v: str(int(v)) if v == int(v) else str(v)
+        k = f"HSS{fmt(b)}X{fmt(h)}X{wall}"
+        return k if k in shapes else None
+    return None
+
+
+def drawn_size(size, shapes, config=None):
+    """The table designation a member's body is drawn with -> (designation or None, note or None). In order: the set's
+    config "draw_as" map (a size with no rolled section, drawn as its stand-in), the size itself, a pair of channels as
+    one of them, and on a metric set (config "units") the nearest table section. A note means the body is a stand-in for
+    display; the member keeps its own size everywhere else. The viewer and the IFC both draw through this, so a member
+    has a body in both or in neither."""
+    config = config or {}
+    if not size:
+        return None, None
+    mapped = (config.get("draw_as") or {}).get(size)
+    n = norm(mapped or size)
+    if n in shapes:
+        return n, (f"drawn as {mapped} for display: its own section is not a rolled shape" if mapped else None)
+    m = re.match(r"2-?((?:MC|C)[\d.]+X[\d.]+)", n)
+    if m and m.group(1) in shapes:
+        return m.group(1), f"one {m.group(1)} of the pair drawn for display"
+    if config.get("units") == "metric":
+        k = nearest_aisc(size, shapes)
+        if k:
+            return k, f"drawn as {k}, the nearest AISC section, for display: the set's designation is metric"
+    return None, None
+
+
 def rects(sec, size):
     """Section as rectangles (w0, w1, h0, h1) in inches: w across the flange, h along the depth."""
     t = sec["type"]
@@ -71,9 +125,14 @@ def rects(sec, size):
         return [(0, bf, d / 2 - tf, d / 2), (0, tw, -d / 2 + tf, d / 2 - tf), (0, bf, -d / 2, -d / 2 + tf)]
     if t in ("WT", "ST", "MT"):
         return [(-bf / 2, bf / 2, d / 2 - tf, d / 2), (-tw / 2, tw / 2, -d / 2, d / 2 - tf)]
-    if t == "L":
+    if t in ("L", "2L"):
         leg_v, leg_h, th = d, bf or d, tw or tf
-        return [(0, th, -leg_v / 2, leg_v / 2), (th, leg_h, -leg_v / 2, -leg_v / 2 + th)]
+        one = [(0, th, -leg_v / 2, leg_v / 2), (th, leg_h, -leg_v / 2, -leg_v / 2 + th)]
+        if t == "L":
+            return one
+        x = norm(size).rstrip("LSB").split("X")             # 2L4X4X3/8X3/8: the last number is the gap between the backs
+        g = (float(sum(Fraction(q) for q in x[3].split("-"))) if len(x) > 3 else 0.0) / 2
+        return [(w0 + g, w1 + g, h0, h1) for w0, w1, h0, h1 in one] + [(-w1 - g, -w0 - g, h0, h1) for w0, w1, h0, h1 in one]   # back to back, as the IFC step writes them
     if t == "HSS" and sec["kind"] == "box":
         H, B, w = d, bf, tw
         return [(-B / 2, B / 2, H / 2 - w, H / 2), (-B / 2, B / 2, -H / 2, -H / 2 + w), (-B / 2, -B / 2 + w, -H / 2 + w, H / 2 - w), (B / 2 - w, B / 2, -H / 2 + w, H / 2 - w)]

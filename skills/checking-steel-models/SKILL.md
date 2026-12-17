@@ -56,6 +56,8 @@ Each check asks one question in a different way from how the model was built, an
 - **Explain every changed count.** Between versions, account for elements, weight and each residual class by class. "One more than before" is finished only when the one is named.
 - **Compare the same line across floors.** Tips per level, pieces of each class per level and length of each class per level are quick tables that expose a floor treated differently.
 - **Estimating flags are not design.** Utilisation over 1.0 from unverified formulas is a list for the engineer, with the basis stated beside the numbers.
+- **Check the deliverable, not only the data it is made from.** Every check here read the model files; none opened the IFC. Read the file back with a second reader and compare names and bounding boxes with the data, and put its counts (no body by reason, stand-ins, pieces the estimate counts and the file does not draw) in the gate.
+- **A check that did not run is a finding.** A step that crashes writes nothing, so its old output stands in and the replay compares as identical; a step that refuses deletes its files, and the groups built from them vanish with their counts. Fail the replay on a Python error or a deleted file, open a gate group for a file that should exist, and reopen an explanation whose group no check reports any more.
 - **Look once.** Draw the new layer over the frame in plan and in elevation. A script confirms grid marks and bounding boxes; only a picture shows a facade mirrored or a storey shifted.
 
 ## Failure signature table

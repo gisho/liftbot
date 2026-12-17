@@ -22,9 +22,12 @@ Joists (tools/joists.py, when data/joist_meshes.json exists): one IfcBeam JOIST 
 chords as an IfcPolygonalFaceSet, in its level's storey; the Pset gives designation, kind, depth, drawn length, seat.
 A frame member whose size is a joist or joist girder designation (no rolled section) keeps its member entity and takes
 the same two chords as its body (joists.member_mesh), PredefinedType JOIST.
-A size with no rolled section that the set's config.json maps in "draw_as" ({"BRB-1": "HSS8X8X1/2"}: a brace sold by its
-maker, shown at its largest casing) is drawn as that section: Description and size keep the set's own mark, and the Pset
-says the body is for display. tools/steel_viewer.py reads the same map.
+The section a body is drawn with comes from build3d.drawn_size, as the viewer's does: the member's own size; a size the
+set's config.json maps in "draw_as" ({"BRB-1": "HSS8X8X1/2"}: a brace sold by its maker, shown at its largest casing); one
+channel of a pair (2-C8X11.5); on a metric set (config "units") the nearest table section. Description and size keep
+the set's own designation, and the Pset "body" says the body is a stand-in for display.
+The set's own file (out/model.ifc) also writes check/ifc.json {elements by class, no_body by reason, stand_ins by kind,
+storeys, welds_counted}: tools/gate.py counts it and tools/regress.py replays it. tools/ifc_check.py reads the file back.
 Storeys: one per model level at its lowest frame member end; members without a level go to a "Frame" storey; connection
 pieces go to their member's storey; misc members go to their level's storey when the frame has it, else to "Frame";
 misc mesh pieces carry no level and go to "Frame".
@@ -170,8 +173,9 @@ def export(set_dir, out=None, shapes=None):
                                            [f.createIfcIndexedPolygonalFace([i + 1 for i in g]) for g in r["faces"]], None)
 
     contained, no_body, cache = defaultdict(list), Counter(), {}
-    cfg = os.path.join(set_dir, "config.json")                  # "draw_as": {size: rolled size} for sizes with no rolled section
-    draw = (json.load(open(cfg)).get("draw_as") or {}) if os.path.exists(cfg) else {}
+    cfg = os.path.join(set_dir, "config.json")                  # "draw_as" and "units": build3d.drawn_size, as the viewer draws
+    config = json.load(open(cfg)) if os.path.exists(cfg) else {}
+    stand_ins = Counter()
     elev = {}
     for m in members:
         lv = m.get("level") or "Frame"
@@ -182,8 +186,9 @@ def export(set_dir, out=None, shapes=None):
     for m in members:
         p0, p1 = [c * FT for c in m["p0"]], [c * FT for c in m["p1"]]
         L = math.dist(p0, p1)
-        size = build3d.norm(draw.get(m["size"], m["size"])) if m.get("size") else None       # the section drawn: the set's stand-in, else its own
+        size, stand_in = build3d.drawn_size(m.get("size"), shapes, config)                   # the section drawn: its own, else a stand-in
         sec, pl = shapes.get(size) if size else None, m.get("plate")
+        size = size or (build3d.norm(m["size"]) if m.get("size") else None)                  # a misc plate keeps its own label
         rep, why = None, ("zero length" if L < 1e-6 else "unsized" if not size else "size not in the AISC table" if not (sec or pl) else None)
         chords = joists.member_mesh(m) if why == "size not in the AISC table" and m["kind"] == "beam" and not m.get("misc") else None
         if not why:
@@ -233,11 +238,12 @@ def export(set_dir, out=None, shapes=None):
                      "sheet": src.get("sheet"), "source_id": src.get("id"), "callout": src.get("callout"),
                      "web": m.get("web"), "roll": m.get("roll"), "cope": json.dumps(m["cope"]) if m.get("cope") else None,
                      "length_ft": round(L / FT, 3), "flags": "; ".join(m.get("flags") or []), "no_body": why,
-                     "body": "two chords for display: counted, not weighed" if chords else
-                             f"drawn as {draw[m['size']]} for display: its own section is not a rolled shape" if m.get("size") in draw else None,
+                     "body": "two chords for display: counted, not weighed" if chords else stand_in if rep else None,
                      "category": m.get("category"), "part": m.get("part"), "supply": m.get("supply"), "design": m.get("design"),
                      "basis": m.get("basis"), "source": m.get("source"), "weight_lb": m.get("weight_lb"),
                      "plate": json.dumps(pl) if pl else None})
+        if rep and stand_in and not chords:
+            stand_ins["config stand-in" if "not a rolled shape" in stand_in else "one channel of a pair" if "pair" in stand_in else "nearest AISC section (metric set)"] += 1
         contained[(m.get("level") if m.get("level") in elev else "Frame") if m.get("misc") else level_of[m["name"]]].append(e)
 
     plates = {p["name"]: p for p in conn.get("plates", [])}
@@ -304,7 +310,11 @@ def export(set_dir, out=None, shapes=None):
     lsum = Counter()
     for w in welds:
         lsum[(w["kind"], w["size_in"])] += w["length_in"] / 12
-    pset("building welds", building, dict({"welds_n": len(welds)}, **{f"weld {k} {z} in: n": n for (k, z), n in wsum.items()},
+    drawn_bolts = sum(1 for r in meshes if r.get("collection", "").endswith("/bolts"))
+    not_drawn = {"bolts": sum(b.get("n", 0) for b in conn.get("bolts", [])) - drawn_bolts if conn.get("bolts") else 0,
+                 "joists": len(J("joists.json").get("not_drawn") or []) if joist_meshes else 0}
+    pset("building welds", building, dict({"welds_n": len(welds), "bolts_counted_not_drawn": not_drawn["bolts"], "joists_counted_not_drawn": not_drawn["joists"]},
+                                          **{f"weld {k} {z} in: n": n for (k, z), n in wsum.items()},
                                           **{f"weld {k} {z} in: ft": round(v, 1) for (k, z), v in lsum.items()}))
 
     ids = [e.GlobalId for e in f.by_type("IfcRoot")]
@@ -317,7 +327,12 @@ def export(set_dir, out=None, shapes=None):
     print(f"{out}: {os.path.getsize(out) // 1024} KB in {time.time() - t0:.1f} s; {dict(kinds)}; "
           f"storeys {len(storeys)}; welds counted {len(welds)}; mirrored Y: {mirror}"
           + (f"; misc {len(misc)} members, {len(misc_meshes)} other pieces" if misc or misc_meshes else ""))
-    print(f"  no body ({sum(no_body.values())}): {dict(no_body)}")
+    print(f"  no body ({sum(no_body.values())}): {dict(no_body)}" + (f"; drawn as a stand-in: {dict(stand_ins)}" if stand_ins else ""))
+    if os.path.abspath(out) == os.path.join(set_dir, "out", "model.ifc"):     # the set's own file: the gate and the replay read this
+        os.makedirs(os.path.join(set_dir, "check"), exist_ok=True)
+        json.dump({"file": "out/model.ifc", "elements": dict(sorted(kinds.items())), "no_body": dict(sorted(no_body.items())),
+                   "stand_ins": dict(sorted(stand_ins.items())), "counted_not_drawn": {k: v for k, v in not_drawn.items() if v}, "storeys": len(storeys), "welds_counted": len(welds), "mirrored_y": mirror},
+                  open(os.path.join(set_dir, "check", "ifc.json"), "w"), indent=1)
     return out
 
 

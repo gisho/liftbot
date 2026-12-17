@@ -26,8 +26,10 @@ def stage(sd, pdf, p):
     data = json.load(open(os.path.join(sd, "data", f"p{p:02d}.json")))
     tiles = data["tiles"]
     if os.path.exists(os.path.join(sd, "data", f"frozen_p{p:02d}.csv")):
-        sys.exit(f"p{p:02d} is already frozen: readers' answers refer to its ids")
-    led = list(csv.DictReader(open(os.path.join(sd, "data", f"ledger_p{p:02d}.csv"))))
+        print(f"p{p:02d} is already frozen: readers' answers refer to its ids (left as it is)")
+        return
+    reader = csv.DictReader(open(os.path.join(sd, "data", f"ledger_p{p:02d}.csv")))
+    led, fields = list(reader), list(reader.fieldnames or [])
     unl = list(csv.DictReader(open(os.path.join(sd, "data", f"unlabeled_p{p:02d}.csv"))))
     noisy = len(unl) > UNLABELED_CAP
     rows = []
@@ -39,8 +41,11 @@ def stage(sd, pdf, p):
         x, y = (float(s["x0"]) + float(s["x1"])) / 2, (float(s["y0"]) + float(s["y1"])) / 2
         t, px, py = tile_of(tiles, x, y)
         un.append({"id": f"U{p}-{n:03d}", **s, "tile": t, "px": px, "py": py})
+    if not rows and not un:                                   # nothing is written: the page can be frozen once its config is right
+        print(f"p{p:02d}: nothing to freeze (no callout tied to a line, no unlabeled member line): check plan_box, member_w and how sizes are printed")
+        return
     with open(os.path.join(sd, "data", f"frozen_p{p:02d}.csv"), "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=list(rows[0].keys()))
+        w = csv.DictWriter(f, fieldnames=["id"] + fields + ["tile", "px", "py"])
         w.writeheader()
         w.writerows(rows)
     json.dump(un, open(os.path.join(sd, "data", f"frozen_unlabeled_p{p:02d}.json"), "w"), indent=0)
@@ -56,10 +61,10 @@ def stage(sd, pdf, p):
     os.makedirs(os.path.join(sd, "tiles_marked"), exist_ok=True)
     for t in tiles:
         page.get_pixmap(dpi=150, clip=fitz.Rect(*t["pt_box"])).save(os.path.join(sd, "tiles_marked", os.path.basename(t["tile"])))
-    xs = [float(r["x_pt"]) for r in rows]
-    ys = [float(r["y_pt"]) for r in rows]
+    xs = [float(r["x_pt"]) for r in rows] or [(float(u["x0"]) + float(u["x1"])) / 2 for u in un]     # a sheet with marks, not sizes: its unlabeled lines
+    ys = [float(r["y_pt"]) for r in rows] or [(float(u["y0"]) + float(u["y1"])) / 2 for u in un]
     x0, x1, y0, y1 = min(xs) - 30, max(xs) + 30, min(ys) - 30, max(ys) + 30
-    n = max(1, round(len(rows) / TARGET))
+    n = max(1, round((len(rows) or len(un)) / TARGET))
     nx = max(1, round(math.sqrt(n * (x1 - x0) / (y1 - y0))))
     ny = max(1, math.ceil(n / nx))
     dx, dy = (x1 - x0) / nx, (y1 - y0) / ny

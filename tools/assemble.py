@@ -275,14 +275,20 @@ def columns(S):
 
 
 def braces(S):
-    out = []
+    """Frame braces of skel/braced_frames.json -> (members, rows not used and why)."""
+    out, skipped = [], []
     path = os.path.join(S.sd, "skel", "braced_frames.json")
+    if not os.path.exists(path):
+        print(f"WARNING: no {path}: no frame braces modelled")
     frames = json.load(open(path)) if os.path.exists(path) else {"braces": []}
+    num = lambda q: isinstance(q, dict) and all(isinstance(q.get(k), (int, float)) and not isinstance(q.get(k), bool) for k in "XYZ")
     if "braces" not in frames:
         print(f"WARNING: {path} has no 'braces' key (not the fixed schema?): no frame braces modelled")
     for b in frames.get("braces") or []:
         e = {x["end"]: x["ft"] for x in b.get("ends", [])}
-        if "bot" not in e or "top" not in e:
+        if not (num(e.get("bot")) and num(e.get("top"))):     # a brace read with one end, or with a coordinate left empty
+            skipped.append({"page": None, "sheet": b.get("frame"), "id": b.get("id"), "size": b.get("size"),
+                            "why": "brace: needs a bot and a top end with numeric X, Y, Z", "note": ""})
             continue
         size = S.size(b.get("size"))
         basis = [str(x.get("basis") or "").lower() for x in b["ends"]]          # readers may write a sentence
@@ -291,7 +297,7 @@ def braces(S):
         out.append({"name": f"{size or 'UNSIZED'} brace {b.get('id')}", "kind": "brace", "size": size, "level": None, "collection": "Braces",
                     "p0": [e["bot"]["X"], e["bot"]["Y"], e["bot"]["Z"]], "p1": [e["top"]["X"], e["top"]["Y"], e["top"]["Z"]],
                     "src": {"sheet": b.get("frame", ""), "id": b.get("id")}, "flags": [f"work points {how} from the elevation"] + ([] if size else ["size not given"])})
-    return out
+    return out, skipped
 
 
 EO_KIND = {"girt": "beam", "beam": "beam", "brace": "brace"}
@@ -356,10 +362,13 @@ def main(sd):
     if col_skipped:
         print(f"WARNING: {len(col_skipped)} columns or column pieces not modelled (no pieces, or no X_ft, Y_ft, z0_ft or z1_ft: "
               "skel/columns.json not in the fixed schema?); listed in data/not_counted.json")
-    members += cols + braces(S)
+    brs, br_skipped = braces(S)
+    members += cols + brs
     eo, eo_skipped = elevation_only(S, members)
     members += eo
-    not_counted += eo_skipped + col_skipped
+    not_counted += eo_skipped + col_skipped + br_skipped
+    not_counted += [{"page": m.get("page"), "id": (m.get("src") or {}).get("id"), "size": m.get("size"), "why": "outside its view's owned region",
+                     "note": f"{m['name']}: dropped as another sheet's member; check that the owning sheet draws it"} for m in unowned]
     cols += [m for m in eo if m["kind"] == "column"]
     seen = collections.Counter()
     for m in members:

@@ -35,6 +35,7 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import build3d  # noqa: E402
 import gusset_geom as gg  # noqa: E402
 
 FT, IN = 0.3048, 0.0254
@@ -109,7 +110,8 @@ class Builder:
         self.rho = plan.get("density_lb_ft3", 490.0)
 
     def sec(self, size):
-        return self.dims.get((self.plan.get("sections") or {}).get(size, size) or "")
+        raw = (self.plan.get("sections") or {}).get(size, size) or ""
+        return self.dims.get(raw) or self.dims.get(build3d.norm(raw))    # as tools/conn_plan.py looks it up
 
     def record(self, name, kind, member, end, t_in, area_in2, dims, flags, mesh):
         self.plates.append({"name": name, "kind": kind, "member": member, "end": end, "t_in": round(t_in, 4),
